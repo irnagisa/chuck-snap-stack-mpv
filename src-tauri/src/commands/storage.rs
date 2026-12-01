@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use rusqlite::named_params;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use walkdir::WalkDir;
@@ -950,6 +951,22 @@ pub(crate) fn item_from_row(r: &rusqlite::Row) -> rusqlite::Result<CleanupItem> 
     })
 }
 
+/// 整理候補をフォルダで絞る条件。名前付きパラメータ `:dir` に `dir_pattern` の値 (NULL ならすべて) を渡す
+pub(crate) const DIR_FILTER: &str = "AND (:dir IS NULL OR REPLACE(videos.path, '\\', '/') LIKE :dir ESCAPE '!')";
+
+/// `DIR_FILTER` の `:dir` に渡す LIKE のパターン (フォルダの中すべて)
+pub(crate) fn dir_pattern(dir: Option<&str>) -> Option<String> {
+    dir.filter(|d| !d.trim().is_empty())
+        .map(|d| format!("{}/%", super::db_videos::escape_like_dir(d)))
+}
+
+/// `path` が `dir` の中 (サブフォルダも含む) にあるか。区切りは `\` と `/` を同じに扱う
+pub(crate) fn is_in_dir(path: &str, dir: &str) -> bool {
+    let dir = dir.replace('\\', "/");
+    let dir = dir.trim_end_matches('/');
+    path.replace('\\', "/").strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// ファイルが手元にあり容量を使っている行の条件 (リンク・欠損・サイズ不明は対象外)
 pub(crate) const ON_DISK_FILTER: &str = "media_type != 'link'
            AND status != 'missing'
@@ -973,18 +990,24 @@ fn query_candidates(
     conn: &rusqlite::Connection,
     kind: &str,
     limit: i64,
+    dir: Option<&str>,
 ) -> Result<CleanupCandidates, String> {
     let spec = candidate_spec(kind)?;
-    let base = format!("FROM {CLEANUP_FROM} WHERE {ON_DISK_FILTER} {}", spec.filter);
+    let dir = dir_pattern(dir);
+    let base = format!("FROM {CLEANUP_FROM} WHERE {ON_DISK_FILTER} {} {DIR_FILTER}", spec.filter);
 
     let (total_count, total_bytes): (i64, i64) = conn
-        .query_row(&format!("SELECT COUNT(*), COALESCE(SUM({}), 0) {base}", spec.sum_expr), [], |r| {
+        .query_row(&format!("SELECT COUNT(*), COALESCE(SUM({}), 0) {base}", spec.sum_expr), named_params! { ":dir": dir }, |r| {
             Ok((r.get(0)?, r.get(1)?))
         })
         .map_err(|e| e.to_string())?;
     let unchecked_count = spec
         .unchecked_filter
-        .map(|f| conn.query_row(&format!("SELECT COUNT(*) FROM videos WHERE {f}"), [], |r| r.get(0)))
+        .map(|f| {
+            conn.query_row(&format!("SELECT COUNT(*) FROM videos WHERE {f} {DIR_FILTER}"), named_params! { ":dir": dir }, |r| {
+                r.get(0)
+            })
+        })
         .transpose()
         .map_err(|e| e.to_string())?;
 
@@ -992,16 +1015,16 @@ fn query_candidates(
     let items = match &spec.order_by {
         CandidateOrder::Sql(order_by) => {
             let mut stmt = conn
-                .prepare(&format!("SELECT {} {base} ORDER BY {order_by} LIMIT ?1", cleanup_item_columns()))
+                .prepare(&format!("SELECT {} {base} ORDER BY {order_by} LIMIT :limit", cleanup_item_columns()))
                 .map_err(|e| e.to_string())?;
             let items = stmt
-                .query_map([limit], item_from_row)
+                .query_map(named_params! { ":dir": dir, ":limit": limit }, item_from_row)
                 .map_err(|e| e.to_string())?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(|e| e.to_string())?;
             items
         }
-        CandidateOrder::Av1Saving => by_av1_saving(conn, &spec.filter, limit)?,
+        CandidateOrder::Av1Saving => by_av1_saving(conn, &spec.filter, dir.as_deref(), limit)?,
     };
 
     Ok(CleanupCandidates {
@@ -1016,16 +1039,21 @@ fn query_candidates(
 
 /// 条件に合う動画すべてについて AV1 に変換したときに減る割合を見積もり、大きい順に `limit` 件返す。
 /// 見積もりは SQL では書きにくいので全件を読んでここで並べる (対象は高ビットレートの動画だけなので多くない)
-fn by_av1_saving(conn: &rusqlite::Connection, filter: &str, limit: i64) -> Result<Vec<CleanupItem>, String> {
+fn by_av1_saving(
+    conn: &rusqlite::Connection,
+    filter: &str,
+    dir: Option<&str>,
+    limit: i64,
+) -> Result<Vec<CleanupItem>, String> {
     use super::media_probe::{estimate_av1_saving, probe_from_row, PROBE_COLUMNS, PROBE_JOIN};
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT {}, {PROBE_COLUMNS} FROM {CLEANUP_FROM} {PROBE_JOIN} WHERE {ON_DISK_FILTER} {filter}",
+            "SELECT {}, {PROBE_COLUMNS} FROM {CLEANUP_FROM} {PROBE_JOIN} WHERE {ON_DISK_FILTER} {filter} {DIR_FILTER}",
             cleanup_item_columns()
         ))
         .map_err(|e| e.to_string())?;
     let mut items = stmt
-        .query_map([], |r| {
+        .query_map(named_params! { ":dir": dir }, |r| {
             let mut item = item_from_row(r)?;
             let probe = probe_from_row(r, CLEANUP_ITEM_COLUMN_COUNT)?;
             item.saving_ratio = probe.and_then(|p| estimate_av1_saving(&p, item.file_size, item.duration.unwrap_or(0.0)));
@@ -1049,18 +1077,20 @@ fn by_av1_saving(conn: &rusqlite::Connection, filter: &str, limit: i64) -> Resul
 }
 
 /// 整理候補を容量の大きい順 (highBitrate は AV1 にしたときに減る割合の大きい順) に返す。
-/// kind: "large" | "highBitrate" | "unwatched" | "longUnviewed" | "silentAudio"
+/// kind: "large" | "highBitrate" | "unwatched" | "longUnviewed" | "silentAudio"。
+/// `dir` を渡すとそのフォルダ (サブフォルダも含む) の中のファイルだけにする
 #[tauri::command]
 pub async fn get_cleanup_candidates(
     state: State<'_, DbState>,
     kind: String,
     limit: i64,
+    dir: Option<String>,
 ) -> Result<CleanupCandidates, String> {
     if let Err(e) = super::db_videos::fill_missing_file_sizes(&state) {
         log::warn!("[storage] file_size の取得に失敗しました: {e}");
     }
     let conn = state.conn_read()?;
-    query_candidates(&conn, &kind, limit)
+    query_candidates(&conn, &kind, limit, dir.as_deref())
 }
 
 #[cfg(test)]
@@ -1339,14 +1369,41 @@ mod tests {
         add_candidate(&conn, "/m/nosize.mp4", 0, "file_size = NULL");
         add_candidate(&conn, "https://x/", 7000, "media_type = 'link'");
 
-        let c = query_candidates(&conn, "large", 100).unwrap();
+        let c = query_candidates(&conn, "large", 100, None).unwrap();
         assert_eq!(ids(&c), vec![big, small]);
         assert_eq!(c.total_count, 2);
         assert_eq!(c.total_bytes, 1010);
 
-        let c = query_candidates(&conn, "large", 1).unwrap();
+        let c = query_candidates(&conn, "large", 1, None).unwrap();
         assert_eq!(ids(&c), vec![big]);
         assert_eq!(c.total_count, 2, "件数と合計は limit に関係なく全件");
+    }
+
+    #[test]
+    fn candidates_can_be_limited_to_a_folder() {
+        let conn = setup();
+        let a = add_candidate(&conn, "/Volumes/Ext/movies/a.mp4", 300, "");
+        let nested = add_candidate(&conn, "/Volumes/Ext/movies/sub/b.mp4", 200, "");
+        add_candidate(&conn, "/Volumes/Ext/movies2/c.mp4", 900, "");
+        add_candidate(&conn, "/Users/me/Movies/d.mp4", 800, "");
+        // LIKE の記号を含むフォルダ名でも、その名前どおりに絞る
+        let odd = add_candidate(&conn, "/m/50%_off/e.mp4", 100, "");
+        add_candidate(&conn, "/m/50x_off/f.mp4", 100, "");
+
+        let c = query_candidates(&conn, "large", 100, Some("/Volumes/Ext/movies/")).unwrap();
+        assert_eq!(ids(&c), vec![a, nested]);
+        assert_eq!((c.total_count, c.total_bytes), (2, 500));
+        assert_eq!(ids(&query_candidates(&conn, "large", 100, Some("/m/50%_off")).unwrap()), vec![odd]);
+        assert_eq!(query_candidates(&conn, "large", 100, Some("")).unwrap().total_count, 6);
+    }
+
+    #[test]
+    fn is_in_dir_needs_a_separator_after_the_folder() {
+        assert!(is_in_dir("/a/b/c.mp4", "/a/b"));
+        assert!(is_in_dir("/a/b/c/d.mp4", "/a/b/"));
+        assert!(is_in_dir("C:\\v\\x.mp4", "C:/v"));
+        assert!(!is_in_dir("/a/bc/d.mp4", "/a/b"));
+        assert!(!is_in_dir("/a/b", "/a/b"));
     }
 
     #[test]
@@ -1358,7 +1415,7 @@ mod tests {
         add_candidate(&conn, "/m/viewed.mp4", 10, "last_viewed_at = CURRENT_TIMESTAMP");
         add_candidate(&conn, "/m/new.mp4", 10, "created_at = CURRENT_TIMESTAMP");
 
-        let c = query_candidates(&conn, "unwatched", 100).unwrap();
+        let c = query_candidates(&conn, "unwatched", 100, None).unwrap();
         assert_eq!(ids(&c), vec![target]);
         assert_eq!(c.threshold_days, Some(UNWATCHED_DAYS));
     }
@@ -1379,7 +1436,7 @@ mod tests {
         // ISO 形式 (T 区切り・Z 付き) の日時も比べられる
         let iso = add_candidate(&conn, "/m/iso.mp4", 5, "last_viewed_at = '2020-01-01T00:00:00.000Z'");
 
-        let c = query_candidates(&conn, "longUnviewed", 100).unwrap();
+        let c = query_candidates(&conn, "longUnviewed", 100, None).unwrap();
         assert_eq!(ids(&c), vec![target, iso]);
         assert!(c.items[0].last_seen_at.is_some());
     }
@@ -1397,7 +1454,7 @@ mod tests {
         add_candidate(&conn, "/m/nodur.mp4", 75_000_000, "duration = NULL");
         add_candidate(&conn, "/m/song.flac", 75_000_000, "duration = 60, media_type = 'audio'");
 
-        let c = query_candidates(&conn, "highBitrate", 100).unwrap();
+        let c = query_candidates(&conn, "highBitrate", 100, None).unwrap();
         assert_eq!(ids(&c), vec![high, mid]);
         assert_eq!(c.min_bitrate_kbps, Some(HIGH_BITRATE_BPS / 1000));
         assert_eq!(c.items[1].duration, Some(60.0));
@@ -1426,13 +1483,13 @@ mod tests {
         let stale = add_candidate(&conn, "/m/stale.mp4", 90_000_000, "duration = 60");
         probe(stale, 80_000_000, "h264", 1280, 720, 10);
 
-        let c = query_candidates(&conn, "highBitrate", 100).unwrap();
+        let c = query_candidates(&conn, "highBitrate", 100, None).unwrap();
         assert_eq!(ids(&c), vec![h264, hevc, unprobed, stale]);
         assert!(c.items[0].saving_ratio.unwrap() > c.items[1].saving_ratio.unwrap());
         assert_eq!(c.items[2].saving_ratio, None);
         assert_eq!(c.unchecked_count, Some(2));
         // 件数を絞っても並びは同じ
-        assert_eq!(ids(&query_candidates(&conn, "highBitrate", 1).unwrap()), vec![h264]);
+        assert_eq!(ids(&query_candidates(&conn, "highBitrate", 1, None).unwrap()), vec![h264]);
     }
 
     #[test]
@@ -1468,7 +1525,7 @@ mod tests {
         let replaced = add_candidate(&conn, "/m/replaced.mp4", 90_000_000, "duration = 60");
         discard(replaced, 80_000_000, "av1");
 
-        let c = query_candidates(&conn, "highBitrate", 100).unwrap();
+        let c = query_candidates(&conn, "highBitrate", 100, None).unwrap();
         assert_eq!(ids(&c), vec![h264, replaced]);
         // 外したものは調べる対象にも入れない
         assert_eq!(c.unchecked_count, Some(1));
@@ -1493,7 +1550,7 @@ mod tests {
         add_candidate(&conn, "/m/unchecked.mp4", 900, "");
         add_candidate(&conn, "/m/mute.mp4", 900, "has_audio = 0");
 
-        let c = query_candidates(&conn, "silentAudio", 100).unwrap();
+        let c = query_candidates(&conn, "silentAudio", 100, None).unwrap();
         assert_eq!(ids(&c), vec![big, small]);
         assert_eq!(c.total_bytes, 310, "合計は外すと空く容量");
         assert_eq!(c.unchecked_count, Some(1));
@@ -1501,7 +1558,7 @@ mod tests {
         assert_eq!(c.items[0].silent_bytes, Some(300));
 
         // 他の種類では未確認の数を返さず、無音でない行は silent_* を持たない
-        let c = query_candidates(&conn, "large", 100).unwrap();
+        let c = query_candidates(&conn, "large", 100, None).unwrap();
         assert_eq!(c.unchecked_count, None);
         let loud = c.items.iter().find(|i| i.path == "/m/loud.mp4").unwrap();
         assert_eq!(loud.silent_streams, None);
@@ -1541,6 +1598,6 @@ mod tests {
     #[test]
     fn unknown_kind_is_an_error() {
         let conn = setup();
-        assert!(query_candidates(&conn, "drop table", 10).is_err());
+        assert!(query_candidates(&conn, "drop table", 10, None).is_err());
     }
 }

@@ -6,7 +6,7 @@ import { useLibraryStore } from "../../store/useLibraryStore";
 import { useTranscodeStore } from "../../store/useTranscodeStore";
 import { toast } from "../../store/useToastStore";
 import { formatFileSize } from "../../utils/time";
-import { Button, Checkbox, ConfirmDialog, Dialog, SegmentedControl, useDialogClose } from "../ui";
+import { Button, Checkbox, ConfirmDialog, Dialog, SegmentedControl, Select, useDialogClose } from "../ui";
 import { StorageAiModelsPanel } from "./StorageAiModelsPanel";
 import { StorageCandidateRow } from "./StorageCandidateRow";
 import { StorageDuplicates, suggestedIds } from "./StorageDuplicates";
@@ -84,6 +84,10 @@ const MEDIA_LABEL: Record<string, string> = {
   image: "storage.mediaImage",
 };
 
+function basename(path: string): string {
+  return path.replace(/\\/g, "/").replace(/\/$/, "").split("/").pop() || path;
+}
+
 function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -122,12 +126,17 @@ export function StorageModal({ onClose }: Props) {
   const generateThumbnails = useLibraryStore((s) => s.generateThumbnails);
   const removedSourcePaths = useTranscodeStore((s) => s.removedSourcePaths);
   const discardedPaths = useTranscodeStore((s) => s.discardedPaths);
+  const watchDirs = useLibraryStore((s) => s.watchDirs);
 
   const [overview, setOverview] = useState<StorageOverview | null>(null);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [kind, setKind] = useState<CandidateKind>("large");
   /** 種別・拡張子の内訳をどのドライブで出すか */
   const [scope, setScope] = useState<string>(SCOPE_ALL);
+  /** 整理候補を絞るフォルダ ("" = すべて) */
+  const [dir, setDir] = useState("");
+  // 選んでいたフォルダを登録から外したら、すべてに戻す
+  const activeDir = watchDirs.includes(dir) ? dir : "";
   const [loadedCandidates, setCandidates] = useState<CleanupCandidates | null>(null);
   const [dupes, setDupes] = useState<DuplicateGroups | null>(null);
   const [candidatesLoading, setCandidatesLoading] = useState(true);
@@ -153,6 +162,9 @@ export function StorageModal({ onClose }: Props) {
   /** 無音の確認中に別の種類へ切り替えたら、その一覧を無音の一覧で上書きしない */
   const kindRef = useRef(kind);
   kindRef.current = kind;
+  /** 確認の途中でフォルダを切り替えても、読み直す一覧はいま選んでいるフォルダのもの */
+  const dirRef = useRef(activeDir);
+  dirRef.current = activeDir;
   /** 種類を切り替えたとき、前の種類の結果で上書きしないための番号 */
   const loadSeq = useRef(0);
   /** 閉じたら pHash の計算・無音の確認を止める */
@@ -189,10 +201,14 @@ export function StorageModal({ onClose }: Props) {
     setCandidatesLoading(true);
     try {
       if (k === "duplicates") {
-        const result = await invoke<DuplicateGroups>("get_duplicate_groups");
+        const result = await invoke<DuplicateGroups>("get_duplicate_groups", { dir: dirRef.current || null });
         if (seq === loadSeq.current) setDupes(result);
       } else {
-        const result = await invoke<CleanupCandidates>("get_cleanup_candidates", { kind: k, limit: CANDIDATE_LIMIT });
+        const result = await invoke<CleanupCandidates>("get_cleanup_candidates", {
+          kind: k,
+          limit: CANDIDATE_LIMIT,
+          dir: dirRef.current || null,
+        });
         if (seq === loadSeq.current) setCandidates(result);
       }
     } catch (e) {
@@ -216,7 +232,7 @@ export function StorageModal({ onClose }: Props) {
     setDupes(null);
     setSelected(new Set());
     loadCandidates(kind);
-  }, [kind, loadCandidates]);
+  }, [kind, activeDir, loadCandidates]);
 
   /**
    * 一覧を読み直さずにすぐ外す動画。変換をこの画面から始める高ビットレート・無音の一覧だけ
@@ -236,6 +252,18 @@ export function StorageModal({ onClose }: Props) {
       totalBytes: Math.max(0, loadedCandidates.totalBytes - removed.reduce((s, i) => s + i.fileSize, 0)),
     };
   }, [loadedCandidates, kind, removedSourcePaths, discardedPaths]);
+
+  /** 整理候補を絞るフォルダの選択肢 (同じ名前のフォルダがあればパスで見分ける) */
+  const dirOptions = useMemo(() => {
+    const names = watchDirs.map(basename);
+    return [
+      { value: "", label: t("storage.dirAll") },
+      ...watchDirs.map((d, i) => ({
+        value: d,
+        label: names.indexOf(names[i]) === names.lastIndexOf(names[i]) ? names[i] : d,
+      })),
+    ];
+  }, [watchDirs, t]);
 
   // ── 内訳 ────────────────────────────────────────────────────────────────
 
@@ -340,7 +368,10 @@ export function StorageModal({ onClose }: Props) {
     silenceCancelled.current = false;
     let lastRefresh = 0;
     try {
-      const pending = await invoke<UncheckedVideo[]>("get_videos_without_silence_check", { limit: limit ?? null });
+      const pending = await invoke<UncheckedVideo[]>("get_videos_without_silence_check", {
+        limit: limit ?? null,
+        dir: dirRef.current || null,
+      });
       setSilenceProgress({ done: 0, total: pending.length });
       const result = await checkSilence(
         pending.map((v) => v.id),
@@ -374,7 +405,7 @@ export function StorageModal({ onClose }: Props) {
     probeCancelled.current = false;
     const end = beginForegroundCheck();
     try {
-      const pending = (await invoke<UnprobedVideo[]>("get_videos_without_probe", { limit: null })).filter(
+      const pending = (await invoke<UnprobedVideo[]>("get_videos_without_probe", { limit: null, dir: dirRef.current || null })).filter(
         (v) => !probeFailed.current.has(v.id),
       );
       if (pending.length === 0) return;
@@ -867,6 +898,19 @@ export function StorageModal({ onClose }: Props) {
                 }))}
               />
             </div>
+            {watchDirs.length > 0 && (
+              <div className={styles.dirFilter}>
+                <span className={styles.dirLabel}>{t("storage.dirFilter")}</span>
+                <Select
+                  value={activeDir}
+                  onValueChange={setDir}
+                  options={dirOptions}
+                  disabled={busy}
+                  title={activeDir || undefined}
+                  aria-label={t("storage.dirFilter")}
+                />
+              </div>
+            )}
             <p className={modal.note}>
               {t(KIND_DESC[kind], {
                 days: candidates?.thresholdDays ?? 0,
@@ -875,6 +919,7 @@ export function StorageModal({ onClose }: Props) {
               {summary && <> {summary}</>}
             </p>
             {kind === "highBitrate" && <p className={modal.note}>{t("storage.savingDisclaimer")}</p>}
+            {kind === "duplicates" && activeDir && <p className={modal.note}>{t("storage.dirDupNote")}</p>}
             {renderCandidates()}
           </section>
         </div>

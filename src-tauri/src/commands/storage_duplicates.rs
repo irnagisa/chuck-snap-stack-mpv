@@ -24,7 +24,7 @@ use tauri::{AppHandle, Manager};
 use super::fs_clone::{clone_info, CloneInfo};
 use super::phash::hamming_distance;
 use super::storage::{
-    cleanup_item_columns, item_from_row, CleanupItem, CLEANUP_FROM, CLEANUP_ITEM_COLUMN_COUNT, ON_DISK_FILTER,
+    cleanup_item_columns, is_in_dir, item_from_row, CleanupItem, CLEANUP_FROM, CLEANUP_ITEM_COLUMN_COUNT, ON_DISK_FILTER,
 };
 use crate::db::DbState;
 
@@ -202,15 +202,15 @@ fn phash_chunk(hash: u64, i: u32) -> u64 {
     (hash >> start) & ((1u64 << (end - start)) - 1)
 }
 
-/// 残すものを選ぶ: 評価 → 再生回数が高いもの。
+/// 残すものを選ぶ: `prefer_keep` に当たるもの (フォルダで絞ったときは、そのフォルダの外) → 評価 → 再生回数が高いもの。
 /// 中身が同じなら先に登録したもの、似ているだけなら容量の大きい (画質が高い見込みの) もの
-fn keep_index(rows: &[Row], members: &[usize], exact: bool) -> usize {
+fn keep_index(rows: &[Row], members: &[usize], exact: bool, prefer_keep: &impl Fn(&CleanupItem) -> bool) -> usize {
     *members
         .iter()
         .max_by_key(|&&i| {
             let it = &rows[i].item;
             let size = if exact { 0 } else { it.file_size };
-            (it.rating, it.watch_count, size, std::cmp::Reverse(it.id))
+            (prefer_keep(it), it.rating, it.watch_count, size, std::cmp::Reverse(it.id))
         })
         .expect("グループは 2 件以上")
 }
@@ -251,10 +251,12 @@ fn attach_clone_info(items: &mut [CleanupItem], infos: &[Option<CloneInfo>]) {
     }
 }
 
+/// `prefer_keep` に当たるものを優先して残す (当たるものが無いグループはふだんどおりに選ぶ)
 fn build_groups(
     rows: Vec<Row>,
     digest_of: impl Fn(&CleanupItem) -> Option<[u8; 32]>,
     clone_of: impl Fn(&CleanupItem) -> Option<CloneInfo>,
+    prefer_keep: impl Fn(&CleanupItem) -> bool,
 ) -> Vec<DuplicateGroup> {
     let n = rows.len();
     let mut uf = UnionFind::new(n);
@@ -310,7 +312,7 @@ fn build_groups(
         .map(|members| {
             let first = digests[members[0]];
             let exact = first.is_some() && members.iter().all(|&i| digests[i] == first);
-            let keep = keep_index(&rows, &members, exact);
+            let keep = keep_index(&rows, &members, exact, &prefer_keep);
             let mut ordered: Vec<usize> = members.into_iter().filter(|&i| i != keep).collect();
             ordered.sort_by(|&a, &b| {
                 rows[b].item.file_size.cmp(&rows[a].item.file_size).then(rows[a].item.id.cmp(&rows[b].item.id))
@@ -375,10 +377,14 @@ fn load_rows(conn: &rusqlite::Connection) -> Result<(Vec<Row>, i64), String> {
     Ok((rows, phash_missing))
 }
 
-/// 重複のグループを、消したときに空く容量の大きい順に返す
+/// 重複のグループを、消したときに空く容量の大きい順に返す。
+/// `dir` を渡すと、そのフォルダの中のファイルを含むグループだけにする
+/// (ほかのフォルダにある同じファイルとの重複も見つけられるよう、比べるのはライブラリ全体)。
+/// 残すものはフォルダの外のものを優先し、おすすめがそのフォルダの側を消すようにする
 #[tauri::command]
-pub async fn get_duplicate_groups(app: AppHandle) -> Result<DuplicateGroups, String> {
+pub async fn get_duplicate_groups(app: AppHandle, dir: Option<String>) -> Result<DuplicateGroups, String> {
     // ファイルの情報を読む・読み比べるのはどれも待ちが長いので、まとめて別スレッドで行う
+    let dir = dir.filter(|d| !d.trim().is_empty());
     tokio::task::spawn_blocking(move || {
         let state = app.state::<DbState>();
         if let Err(e) = super::db_videos::fill_missing_file_sizes(&state) {
@@ -402,6 +408,7 @@ pub async fn get_duplicate_groups(app: AppHandle) -> Result<DuplicateGroups, Str
                 digest
             },
             |it| clone_info(Path::new(&it.path)),
+            |it| dir.as_deref().is_none_or(|d| !is_in_dir(&it.path, d)),
         );
         let fresh = fresh.into_inner();
         if !fresh.is_empty() {
@@ -409,6 +416,9 @@ pub async fn get_duplicate_groups(app: AppHandle) -> Result<DuplicateGroups, Str
             if let Err(e) = state.conn().and_then(|mut c| save_digests(&mut c, &fresh).map_err(|e| e.to_string())) {
                 log::warn!("[storage] 重複の比較結果を保存できませんでした: {e}");
             }
+        }
+        if let Some(dir) = dir.as_deref() {
+            groups.retain(|g| g.items.iter().any(|it| is_in_dir(&it.path, dir)));
         }
         let total_groups = groups.len();
         let total_reclaimable_bytes = groups.iter().map(|g| g.reclaimable_bytes).sum();
@@ -467,7 +477,7 @@ mod tests {
             row(3, 100, None, Some(10.0)), // サイズは同じだが中身が違う
             row(4, 999, None, Some(10.0)),
         ];
-        let groups = build_groups(rows, digest_by(&[(1, 1), (2, 1), (3, 2), (4, 1)]), |_| None);
+        let groups = build_groups(rows, digest_by(&[(1, 1), (2, 1), (3, 2), (4, 1)]), |_| None, |_| true);
         assert_eq!(groups.len(), 1);
         assert!(groups[0].exact);
         assert_eq!(groups[0].keep_id, 1, "中身が同じなら先に登録したものを残す");
@@ -484,7 +494,7 @@ mod tests {
             row(3, 400, Some(base), Some(300.0)),             // 見た目は同じだが長さが違う
             row(4, 400, Some(base ^ (0x7f << 32)), Some(600.0)), // 1 とは距離 7、2 とは距離 13
         ];
-        let groups = build_groups(rows, |_| None, |_| None);
+        let groups = build_groups(rows, |_| None, |_| None, |_| true);
         assert_eq!(groups.len(), 1);
         assert!(!groups[0].exact);
         assert_eq!(groups[0].keep_id, 2, "似ているだけなら容量の大きいものを残す");
@@ -497,15 +507,36 @@ mod tests {
         let mut small = row(1, 100, Some(42), None);
         small.item.rating = 5;
         let rows = vec![small, row(2, 900, Some(42), None)];
-        let groups = build_groups(rows, |_| None, |_| None);
+        let groups = build_groups(rows, |_| None, |_| None, |_| true);
         assert_eq!(groups[0].keep_id, 1);
         assert_eq!(groups[0].reclaimable_bytes, 900);
     }
 
     #[test]
+    fn files_outside_the_chosen_folder_are_kept_first() {
+        let mut inside = row(1, 900, Some(42), None);
+        inside.item.path = "/ext/movies/a.jpg".into();
+        inside.item.rating = 5;
+        let outside = row(2, 100, Some(42), None);
+        let prefer_outside = |it: &CleanupItem| !is_in_dir(&it.path, "/ext/movies");
+        let groups = build_groups(vec![inside, outside], |_| None, |_| None, prefer_outside);
+        assert_eq!(groups[0].keep_id, 2, "評価が高くても選んだフォルダの側を消す");
+        assert_eq!(groups[0].reclaimable_bytes, 900);
+
+        // グループがすべてフォルダの中なら、ふだんどおり評価で選ぶ
+        let mut a = row(3, 100, Some(7), None);
+        a.item.path = "/ext/movies/x.jpg".into();
+        a.item.rating = 5;
+        let mut b = row(4, 900, Some(7), None);
+        b.item.path = "/ext/movies/y.jpg".into();
+        let groups = build_groups(vec![a, b], |_| None, |_| None, prefer_outside);
+        assert_eq!(groups[0].keep_id, 3);
+    }
+
+    #[test]
     fn images_and_videos_are_never_grouped_together() {
         let rows = vec![row(1, 100, Some(42), None), row(2, 200, Some(42), Some(10.0))];
-        assert!(build_groups(rows, |_| None, |_| None).is_empty());
+        assert!(build_groups(rows, |_| None, |_| None, |_| true).is_empty());
     }
 
     /// id ごとのクローン情報 (id, 共有していない容量, clone_id)
@@ -526,6 +557,7 @@ mod tests {
             rows,
             digest_by(&[(1, 1), (2, 1), (3, 1)]),
             clones_by(&[(1, 0, 7), (2, 0, 7), (3, 4096, 9)]),
+            |_| true,
         );
         let g = &groups[0];
         assert_eq!(g.keep_id, 1);
