@@ -12,6 +12,7 @@ import { StorageCandidateRow } from "./StorageCandidateRow";
 import { StorageDuplicates, suggestedIds } from "./StorageDuplicates";
 import { StorageLeftoversPanel } from "./StorageLeftoversPanel";
 import { StorageTrashPanel } from "./StorageTrashPanel";
+import { StorageVolumesPanel } from "./StorageVolumesPanel";
 import { checkSilence } from "./silenceCheck";
 import { PHASH_CONCURRENCY, computePhash, type VideoForPhash } from "./phashCompute";
 import { beginForegroundCheck } from "../../lib/foregroundChecks";
@@ -25,6 +26,7 @@ import {
   type CleanupCandidates,
   type CleanupItem,
   type DuplicateGroups,
+  type LibraryUsage,
   type StorageOverview,
   type ThumbnailCleanupResult,
   type UncheckedVideo,
@@ -72,6 +74,10 @@ const KIND_DESC: Record<CandidateKind, string> = {
   unwatched: "storage.kindDescUnwatched",
   longUnviewed: "storage.kindDescLongUnviewed",
 };
+/** 内訳の対象: すべて・ドライブのマウント先・接続されていないドライブ */
+const SCOPE_ALL = "all";
+const SCOPE_OFFLINE = "offline";
+
 const MEDIA_LABEL: Record<string, string> = {
   video: "storage.mediaVideo",
   audio: "storage.mediaAudio",
@@ -120,6 +126,8 @@ export function StorageModal({ onClose }: Props) {
   const [overview, setOverview] = useState<StorageOverview | null>(null);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [kind, setKind] = useState<CandidateKind>("large");
+  /** 種別・拡張子の内訳をどのドライブで出すか */
+  const [scope, setScope] = useState<string>(SCOPE_ALL);
   const [loadedCandidates, setCandidates] = useState<CleanupCandidates | null>(null);
   const [dupes, setDupes] = useState<DuplicateGroups | null>(null);
   const [candidatesLoading, setCandidatesLoading] = useState(true);
@@ -231,18 +239,37 @@ export function StorageModal({ onClose }: Props) {
 
   // ── 内訳 ────────────────────────────────────────────────────────────────
 
+  /** 内訳を切り替えられるドライブ (ライブラリのファイルがあるもの) */
+  const scopeOptions = useMemo(() => {
+    if (!overview) return [];
+    const opts = overview.volumes
+      .filter((v) => v.library.count > 0)
+      .map((v): { value: string; label: string; title?: string } => ({ value: v.mountPoint, label: v.name, title: v.mountPoint }));
+    if (overview.offline.count > 0) opts.push({ value: SCOPE_OFFLINE, label: t("storage.breakdownOffline"), title: undefined });
+    // 1 つのドライブにしか無ければ切り替えは出さない
+    return opts.length > 1 ? [{ value: SCOPE_ALL, label: t("storage.breakdownAll"), title: undefined }, ...opts] : [];
+  }, [overview, t]);
+
+  // 選んでいたドライブを外して読み直したら、すべてに戻す
+  const activeScope = scopeOptions.some((o) => o.value === scope) ? scope : SCOPE_ALL;
+  const scopedLibrary: LibraryUsage | undefined = useMemo(() => {
+    if (!overview) return undefined;
+    if (activeScope === SCOPE_OFFLINE) return overview.offline;
+    return overview.volumes.find((v) => v.mountPoint === activeScope)?.library ?? overview.library;
+  }, [overview, activeScope]);
+
   const mediaBars = useMemo(
     () =>
-      (overview?.library.byMediaType ?? []).map((b) => ({
+      (scopedLibrary?.byMediaType ?? []).map((b) => ({
         label: MEDIA_LABEL[b.key] ? t(MEDIA_LABEL[b.key]) : b.key,
         bytes: b.bytes,
         count: b.count,
       })),
-    [overview, t],
+    [scopedLibrary, t],
   );
 
   const extensionBars = useMemo(() => {
-    const all = overview?.library.byExtension ?? [];
+    const all = scopedLibrary?.byExtension ?? [];
     const head = all.slice(0, EXTENSION_ROWS).map((b) => ({
       label: b.key ? `.${b.key}` : t("storage.noExtension"),
       bytes: b.bytes,
@@ -257,7 +284,7 @@ export function StorageModal({ onClose }: Props) {
       });
     }
     return head;
-  }, [overview, t]);
+  }, [scopedLibrary, t]);
 
   // ── サムネイルの整理 ────────────────────────────────────────────────────
 
@@ -488,16 +515,30 @@ export function StorageModal({ onClose }: Props) {
           </p>
         )}
 
+        <StorageVolumesPanel volumes={overview.volumes} offline={overview.offline} />
+
         {library.count > 0 && (
-          <div className={styles.cols2}>
-            <section>
-              <h3 className={styles.heading}>{t("storage.byMediaType")}</h3>
-              <SizeBars items={mediaBars} />
-            </section>
-            <section>
-              <h3 className={styles.heading}>{t("storage.byExtension")}</h3>
-              <SizeBars items={extensionBars} />
-            </section>
+          <div>
+            {scopeOptions.length > 0 && (
+              <SegmentedControl
+                className={styles.breakdownScope}
+                size="xs"
+                aria-label={t("storage.breakdownTarget")}
+                value={activeScope}
+                onValueChange={setScope}
+                options={scopeOptions}
+              />
+            )}
+            <div className={styles.cols2}>
+              <section>
+                <h3 className={styles.heading}>{t("storage.byMediaType")}</h3>
+                <SizeBars items={mediaBars} />
+              </section>
+              <section>
+                <h3 className={styles.heading}>{t("storage.byExtension")}</h3>
+                <SizeBars items={extensionBars} />
+              </section>
+            </div>
           </div>
         )}
 

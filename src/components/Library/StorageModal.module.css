@@ -90,6 +90,110 @@
     text-align: right;
   }
 
+  /* ---- ドライブ別 ---- */
+  .volumes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+  .volume {
+    font-size: var(--text-xs);
+  }
+  .volumeHead {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-2);
+    margin-bottom: var(--space-1);
+  }
+  .volumeName {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1-5);
+    min-width: 0;
+    color: var(--color-fg);
+    font-weight: var(--weight-semibold);
+
+    & > svg {
+      flex-shrink: 0;
+      width: 0.875rem;
+      height: 0.875rem;
+      color: var(--color-fg-muted);
+    }
+    & > span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+  .volumeTotal {
+    flex-shrink: 0;
+    color: var(--color-fg-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .volumeTrack {
+    display: flex;
+    height: 0.625rem;
+    overflow: hidden;
+    border-radius: var(--radius-full);
+    background: var(--color-bg-active);
+  }
+  /* 区切りが分かるよう、隣との間を少し空ける */
+  .volumeSegment {
+    height: 100%;
+    box-shadow: 1px 0 0 var(--color-bg-raised);
+  }
+  .volumeSegment,
+  .volumeSwatch {
+    background: var(--color-fg-subtle);
+
+    &[data-kind="library"] {
+      background: var(--color-accent);
+    }
+    &[data-kind="appData"] {
+      background: var(--color-warning);
+    }
+    &[data-kind="free"] {
+      background: var(--color-bg-active);
+    }
+  }
+  .volumeLegend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-4);
+    margin-top: var(--space-1-5);
+    color: var(--color-fg-muted);
+    font-variant-numeric: tabular-nums;
+
+    & li {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-1-5);
+    }
+  }
+  .volumeSwatch {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: var(--radius-full);
+  }
+  .volumeCount {
+    color: var(--color-fg-subtle);
+  }
+  .volumeOffline {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1-5);
+    margin-top: var(--space-3);
+
+    & > svg {
+      flex-shrink: 0;
+      width: 0.875rem;
+      height: 0.875rem;
+    }
+  }
+  .breakdownScope {
+    margin-bottom: var(--space-3);
+  }
+
   /* ---- サムネイルの整理 ---- */
   .thumbsBody {
     display: flex;

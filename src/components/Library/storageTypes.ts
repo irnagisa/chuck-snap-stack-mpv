@@ -19,15 +19,35 @@ export interface TrashUsage {
   quarantineBytes: number;
 }
 
+export interface LibraryUsage {
+  count: number;
+  bytes: number;
+  unknownSizeCount: number;
+  missingCount: number;
+  byMediaType: SizeBucket[];
+  byExtension: SizeBucket[];
+}
+
+/** ドライブ (ボリューム) ごとの内訳 (src-tauri/src/commands/system.rs の VolumeInfo + storage.rs の VolumeUsage) */
+export interface VolumeUsage {
+  /** ボリューム名 (Macintosh HD など) */
+  name: string;
+  mountPoint: string;
+  totalBytes: number;
+  availableBytes: number;
+  usedBytes: number;
+  /** 外付け・取り外せるドライブ */
+  removable: boolean;
+  /** ホームフォルダのあるボリューム */
+  isHome: boolean;
+  /** このドライブにあるライブラリのファイル (見つからない行は含まない) */
+  library: LibraryUsage;
+  /** このドライブにあるアプリのデータ (サムネイル・DB・AI モデル) */
+  appDataBytes: number;
+}
+
 export interface StorageOverview {
-  library: {
-    count: number;
-    bytes: number;
-    unknownSizeCount: number;
-    missingCount: number;
-    byMediaType: SizeBucket[];
-    byExtension: SizeBucket[];
-  };
+  library: LibraryUsage;
   thumbnails: {
     fileCount: number;
     bytes: number;
@@ -42,6 +62,10 @@ export interface StorageOverview {
   /** 設定で AI タグ提案を有効にしているか */
   aiEnabled: boolean;
   trash: TrashUsage;
+  /** ドライブ別の内訳。ホームのドライブが先頭 */
+  volumes: VolumeUsage[];
+  /** 接続されていない (外した) ドライブにあるファイル */
+  offline: LibraryUsage;
 }
 
 export interface AiModelUsage {
