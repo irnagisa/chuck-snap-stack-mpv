@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronRight, FolderPlus, Pencil, Trash2 } from "lucide-react";
+import { ChevronRight, FolderMinus, FolderPlus, Pencil, Trash2 } from "lucide-react";
 import { buildCategoryTree, flattenCategoryTree, getCategoryDescendantIds, useTagStore } from "../../../store/useTagStore";
 import { useLibraryStore } from "../../../store/useLibraryStore";
 import { toast } from "../../../store/useToastStore";
@@ -204,8 +204,14 @@ export function CategorySection({ search, open, onOpenChange, selectedId, onSele
     );
   }
 
+  // 「未設定」はカテゴリの選択肢のひとつ (他のカテゴリとは排他) なので、カテゴリの一覧の末尾に区切って置く
+  const uncategorizedLabel = t("category.uncategorized");
+  const uncategorizedSelected = selectedId === -1;
+  const showUncategorized = (categories.length > 0 || uncategorizedSelected)
+    && (!search || uncategorizedLabel.toLowerCase().includes(search.toLowerCase()));
+
   // 検索で 1 件も当たらなければセクションごと出さない
-  const hidden = !!search && rows.length === 0;
+  const hidden = !!search && rows.length === 0 && !showUncategorized;
 
   return (
     <>
@@ -213,7 +219,7 @@ export function CategorySection({ search, open, onOpenChange, selectedId, onSele
       title={t("category.title")}
       open={open || !!search}
       onOpenChange={onOpenChange}
-      active={selectedId !== null && selectedId !== -1}
+      active={selectedId !== null}
       action={
         <AddButton label={t("category.add")} open={adding} onOpenChange={setAdding}>
           <EditorForm
@@ -229,7 +235,27 @@ export function CategorySection({ search, open, onOpenChange, selectedId, onSele
       }
     >
       <div className={styles.list}>
-        {rows.length > 0 ? rows : <span className={styles.empty}>{t("category.empty")}</span>}
+        {rows.length > 0 ? rows : !search && <span className={styles.empty}>{t("category.empty")}</span>}
+        {showUncategorized && (
+          <>
+            {rows.length > 0 && <div className={styles.separator} role="separator" />}
+            <div className={styles.rowWrap}>
+              {parentIds.size > 0 && <span className={styles.toggleSpacer} />}
+              <button
+                type="button"
+                className={styles.row}
+                data-selected={uncategorizedSelected || undefined}
+                aria-current={uncategorizedSelected || undefined}
+                onClick={() => onSelect(uncategorizedSelected ? null : -1)}
+              >
+                <span className={styles.iconBadge} data-neutral="">
+                  <FolderMinus className={styles.badgeIcon} aria-hidden />
+                </span>
+                <span className={styles.rowText}>{uncategorizedLabel}</span>
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </SidebarSection>}
     {dialog}

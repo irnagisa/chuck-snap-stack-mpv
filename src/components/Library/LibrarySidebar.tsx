@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/shallow";
-import { FolderMinus, LayoutGrid, Search } from "lucide-react";
+import { LayoutGrid, Search } from "lucide-react";
 import { useLibraryStore } from "../../store/useLibraryStore";
 import { useModalStore } from "../../store/useModalStore";
 import { Input } from "../ui";
@@ -66,7 +66,6 @@ export function LibrarySidebar() {
   const openPlaylist = useModalStore((s) => s.openPlaylist);
 
   const noFilter = filterCategoryId === null && filterWatchDir === null && filterTagIds.length === 0;
-  const uncategorized = filterCategoryId === -1;
 
   return (
     <div className={styles.root}>
@@ -83,7 +82,7 @@ export function LibrarySidebar() {
 
       <nav className={styles.scroll} aria-label={t("sidebar.label")}>
         {!search && (
-          <div className={styles.list}>
+          <div className={styles.allRow}>
             <div className={styles.rowWrap}>
               <button
                 type="button"
@@ -97,20 +96,8 @@ export function LibrarySidebar() {
                   <LayoutGrid className={styles.badgeIcon} aria-hidden />
                 </span>
                 <span className={styles.rowText}>{t("category.all")}</span>
-              </button>
-            </div>
-            <div className={styles.rowWrap}>
-              <button
-                type="button"
-                className={styles.row}
-                data-selected={uncategorized || undefined}
-                aria-current={uncategorized || undefined}
-                onClick={() => setCategoryFilter(uncategorized ? null : -1)}
-              >
-                <span className={styles.iconBadge} data-neutral="">
-                  <FolderMinus className={styles.badgeIcon} aria-hidden />
-                </span>
-                <span className={styles.rowText}>{t("category.uncategorized")}</span>
+                {/* 絞り込み中は、押すと解除されることを行の右に示す */}
+                {!noFilter && <span className={styles.rowHint} aria-hidden>{t("sidebar.clear")}</span>}
               </button>
             </div>
           </div>

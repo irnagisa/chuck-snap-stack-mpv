@@ -55,6 +55,7 @@
     "filtering": "正在按此部分筛选",
     "moreActions": "{{name}} 的操作",
     "allHint": "清除所有分类、文件夹和标签筛选",
+    "clear": "清除",
     "tagHint": "点击添加或移除筛选。F2 编辑，Delete 删除"
   },
   "filters": {

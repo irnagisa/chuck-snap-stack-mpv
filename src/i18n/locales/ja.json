@@ -55,6 +55,7 @@
     "filtering": "このセクションで絞り込み中",
     "moreActions": "{{name}} の操作",
     "allHint": "カテゴリ・フォルダ・タグの絞り込みをすべて解除",
+    "clear": "解除",
     "tagHint": "クリックで絞り込みに追加・解除。F2 で編集、Delete で削除"
   },
   "filters": {
