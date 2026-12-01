@@ -72,6 +72,12 @@ interface PlayerActions {
 
 // モジュールレベルで一度だけリスナーを登録する
 let listenersInitialized = false;
+
+// シークしてから mpv がその位置を返すまでのあいだ、シーク前の位置のイベントでシークバーが戻らないようにする。
+// 変換中など CPU が混んでいると mpv の返事が遅れ、古い位置のイベントが後から届く
+const SEEK_SETTLE_TOLERANCE = 1.5; // 秒。この範囲の位置が届いたら mpv が追いついたとみなす
+const SEEK_SETTLE_TIMEOUT_MS = 2000; // 届かなくてもこれだけ経ったら mpv の値に戻す
+let pendingSeek: { target: number; until: number } | null = null;
 // HMR 時の重複登録防止: unlisten 関数を保持しておきモジュール破棄時に解除する
 const unlistenFns: Promise<() => void>[] = [];
 
@@ -93,6 +99,11 @@ function initListeners(
 
   // mpv のプロパティ変化をリアルタイムで受信
   safeListen<number>('mpv://playback-time', (e) => {
+    if (pendingSeek) {
+      const settled = Math.abs(e.payload - pendingSeek.target) <= SEEK_SETTLE_TOLERANCE;
+      if (!settled && Date.now() < pendingSeek.until) return;
+      pendingSeek = null;
+    }
     set({ playbackTime: e.payload });
   });
 
@@ -305,19 +316,27 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
       });
     },
 
+    // 一時停止・シークは mpv の返事 (mpv://pause・mpv://playback-time) を待たずに先に表示を変える。
+    // CPU が混んでいると返事が遅れ、押しても反応しないように見えるため
     pauseResume: async () => {
+      const prev = get().isPaused;
+      set({ isPaused: !prev });
       try {
         await invoke('pause_resume');
       } catch {
-        // 無視
+        set({ isPaused: prev });
       }
     },
 
     seekTo: async (seconds: number) => {
+      const prev = get().playbackTime;
+      pendingSeek = { target: seconds, until: Date.now() + SEEK_SETTLE_TIMEOUT_MS };
+      set({ playbackTime: seconds });
       try {
         await invoke('seek', { seconds });
       } catch {
-        // 無視
+        pendingSeek = null;
+        set({ playbackTime: prev });
       }
     },
 

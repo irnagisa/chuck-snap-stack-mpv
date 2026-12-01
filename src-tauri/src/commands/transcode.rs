@@ -1,6 +1,6 @@
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -10,7 +10,7 @@ use tauri_plugin_notification::NotificationExt;
 
 use super::settings::SharedAppSettings;
 use super::webp_thumb::{encoder_listed, list_encoders};
-use super::utils::{normalize_path_str, resolve_unique_path, validate_video_path};
+use super::utils::{background_std_command, normalize_path_str, resolve_unique_path, validate_video_path};
 use crate::db::DbState;
 
 #[derive(Clone, Serialize)]
@@ -216,7 +216,8 @@ pub async fn transcode_video(
                 // 一時ファイルが既に存在する場合は削除
                 let _ = std::fs::remove_file(&tmp_output_str);
 
-                let mut child = Command::new(&ffmpeg_path)
+                // 優先度を下げ、変換中も再生 (mpv) と画面の操作を先に回す
+                let mut child = background_std_command(&ffmpeg_path)
                     .args(ffmpeg_args)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
@@ -1596,6 +1597,7 @@ pub async fn trash_transcode_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn stream(codec_type: &str, codec_name: &str) -> StreamInfo {
         StreamInfo { codec_type: codec_type.into(), codec_name: codec_name.into(), ..Default::default() }
