@@ -92,6 +92,18 @@ describe('LibrarySidebar', () => {
     expect(library.clearSidebarFilters).toHaveBeenCalled();
   });
 
+  it('「未設定」はカテゴリのセクションの中にあり、カテゴリの選択肢として選ぶ', () => {
+    render(<LibrarySidebar />);
+    fireEvent.click(within(section('カテゴリ')).getByRole('button', { name: '未設定' }));
+    expect(library.setCategoryFilter).toHaveBeenCalledWith(-1);
+  });
+
+  it('絞り込み中に添える「解除」は「すべて」のボタン名に混ざらない', () => {
+    library.filterTagIds = [11];
+    render(<LibrarySidebar />);
+    expect(screen.getByRole('button', { name: 'すべて' })).toBeInTheDocument();
+  });
+
   it('カテゴリとフォルダの選択が同時に見える', () => {
     library.filterCategoryId = 3;
     library.filterWatchDir = '/media/Music';

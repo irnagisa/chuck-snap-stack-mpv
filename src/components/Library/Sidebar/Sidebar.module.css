@@ -34,6 +34,26 @@
     gap: 1px;
     min-width: 0;
   }
+  /*
+   * 「すべて」はどのセクションにも属さず、カテゴリ・フォルダ・タグの絞り込みをまとめて外す行。
+   * セクションの選択肢と並んで見えないよう、下に区切り線を引いて分ける。
+   */
+  .allRow {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: var(--space-1-5);
+    border-bottom: 1px solid var(--color-border);
+    margin-bottom: var(--space-0-5);
+  }
+  .rowHint {
+    flex-shrink: 0;
+    color: var(--color-fg-subtle);
+    font-size: 0.6875rem;
+    font-weight: var(--weight-medium);
+  }
+  .row:hover .rowHint {
+    color: var(--color-accent-fg);
+  }
   .spinning {
     animation: spin 1s linear infinite;
   }

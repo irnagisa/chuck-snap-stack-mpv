@@ -55,6 +55,7 @@
     "filtering": "Filtering by this section",
     "moreActions": "Actions for {{name}}",
     "allHint": "Clear all category, folder and tag filters",
+    "clear": "Clear",
     "tagHint": "Click to add or remove from the filter. F2 to edit, Delete to remove"
   },
   "filters": {
