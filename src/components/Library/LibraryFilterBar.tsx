@@ -87,7 +87,9 @@ export function LibraryFilterBar() {
   useEffect(() => {
     const timer = setTimeout(() => {
       const s = parseInt(durationInput, 10);
-      setMinDuration(isNaN(s) || s <= 0 ? 0 : s);
+      const next = isNaN(s) || s <= 0 ? 0 : s;
+      // 値が同じなら何もしない (マウントし直したときにページ送りが 1 に戻らないように)
+      if (next !== useLibraryStore.getState().filterMinDuration) setMinDuration(next);
     }, 500);
     return () => clearTimeout(timer);
   }, [durationInput]);
@@ -95,7 +97,8 @@ export function LibraryFilterBar() {
   useEffect(() => {
     const timer = setTimeout(() => {
       const s = parseInt(maxDurationInput, 10);
-      setMaxDuration(isNaN(s) || s <= 0 ? 0 : s);
+      const next = isNaN(s) || s <= 0 ? 0 : s;
+      if (next !== useLibraryStore.getState().filterMaxDuration) setMaxDuration(next);
     }, 500);
     return () => clearTimeout(timer);
   }, [maxDurationInput]);
