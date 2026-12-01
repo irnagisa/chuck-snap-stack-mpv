@@ -159,6 +159,29 @@
     color: var(--color-fg-subtle);
     text-align: right;
   }
+  .meterFootSplit {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+  /* ストレージのボリューム名 (アイコン付き) */
+  .diskName {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-width: 0;
+
+    & > svg {
+      flex-shrink: 0;
+      width: 0.875rem;
+      height: 0.875rem;
+    }
+    & > span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
 
   /* ---- 続きから整理 ---- */
   .resume {

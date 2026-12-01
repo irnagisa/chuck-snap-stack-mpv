@@ -302,7 +302,15 @@ fn sorted_buckets(map: HashMap<String, (u64, u64)>) -> Vec<SizeBucket> {
     v
 }
 
-fn library_usage(conn: &rusqlite::Connection) -> Result<LibraryUsage, String> {
+/// ライブラリの 1 行 (リンクは除く)
+struct LibraryRow {
+    path: String,
+    media_type: String,
+    size: Option<i64>,
+    missing: bool,
+}
+
+fn library_rows(conn: &rusqlite::Connection) -> Result<Vec<LibraryRow>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT path, media_type, file_size, status
@@ -311,40 +319,96 @@ fn library_usage(conn: &rusqlite::Connection) -> Result<LibraryUsage, String> {
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<i64>>(2)?,
-                r.get::<_, String>(3)?,
-            ))
+            Ok(LibraryRow {
+                path: r.get(0)?,
+                media_type: r.get(1)?,
+                size: r.get(2)?,
+                missing: r.get::<_, String>(3)? == "missing",
+            })
         })
         .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
 
+fn usage_of<'a>(rows: impl IntoIterator<Item = &'a LibraryRow>) -> LibraryUsage {
     let mut usage = LibraryUsage::default();
     let mut by_type: HashMap<String, (u64, u64)> = HashMap::new();
     let mut by_ext: HashMap<String, (u64, u64)> = HashMap::new();
     for row in rows {
-        let (path, media_type, size, status) = row.map_err(|e| e.to_string())?;
-        if status == "missing" {
+        if row.missing {
             usage.missing_count += 1;
             continue;
         }
-        let Some(size) = size.and_then(|s| u64::try_from(s).ok()) else {
+        let Some(size) = row.size.and_then(|s| u64::try_from(s).ok()) else {
             usage.unknown_size_count += 1;
             continue;
         };
         usage.count += 1;
         usage.bytes += size;
-        let t = by_type.entry(media_type).or_default();
+        let t = by_type.entry(row.media_type.clone()).or_default();
         t.0 += 1;
         t.1 += size;
-        let e = by_ext.entry(extension_of(&path)).or_default();
+        let e = by_ext.entry(extension_of(&row.path)).or_default();
         e.0 += 1;
         e.1 += size;
     }
     usage.by_media_type = sorted_buckets(by_type);
     usage.by_extension = sorted_buckets(by_ext);
-    Ok(usage)
+    usage
+}
+
+#[cfg(test)]
+fn library_usage(conn: &rusqlite::Connection) -> Result<LibraryUsage, String> {
+    Ok(usage_of(&library_rows(conn)?))
+}
+
+/// ドライブ (ボリューム) ごとの内訳
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VolumeUsage {
+    #[serde(flatten)]
+    pub volume: super::system::VolumeInfo,
+    /// このボリュームにあるライブラリのファイル (見つからない行は含まない)
+    pub library: LibraryUsage,
+    /// このボリュームにあるアプリのデータ (サムネイル・DB・AI モデル)
+    pub app_data_bytes: u64,
+}
+
+/// ボリュームごとに分けた内訳と、外したドライブにあるファイルの内訳
+fn usage_by_volume<F: Fn(&Path) -> bool>(
+    rows: &[LibraryRow],
+    volumes: &mut super::system::Volumes<F>,
+    watch_dirs: &[String],
+    app_data: &[(PathBuf, u64)],
+) -> (Vec<VolumeUsage>, LibraryUsage) {
+    let mut picked = volumes.base_set(watch_dirs);
+    let mut grouped: HashMap<usize, Vec<&LibraryRow>> = HashMap::new();
+    let mut offline: Vec<&LibraryRow> = Vec::new();
+    for row in rows.iter().filter(|r| !r.missing) {
+        match volumes.of_file(&row.path) {
+            Some(i) => grouped.entry(i).or_default().push(row),
+            None if Path::new(&row.path).is_absolute() => offline.push(row),
+            None => {}
+        }
+    }
+    picked.extend(grouped.keys().copied());
+    let mut app_bytes: HashMap<usize, u64> = HashMap::new();
+    for (dir, bytes) in app_data {
+        if let Some(i) = volumes.of_dir(dir) {
+            picked.insert(i);
+            *app_bytes.entry(i).or_default() += bytes;
+        }
+    }
+    let list = volumes
+        .ordered(picked)
+        .into_iter()
+        .map(|i| VolumeUsage {
+            volume: volumes.info(i),
+            library: usage_of(grouped.get(&i).into_iter().flatten().copied()),
+            app_data_bytes: app_bytes.get(&i).copied().unwrap_or(0),
+        })
+        .collect();
+    (list, usage_of(offline))
 }
 
 fn dir_size(path: &Path) -> u64 {
@@ -402,6 +466,10 @@ pub struct StorageOverview {
     /// 設定で AI タグ提案を有効にしているか
     pub ai_enabled: bool,
     pub trash: TrashUsage,
+    /// ドライブ別の内訳。ホームのボリュームが先頭
+    pub volumes: Vec<VolumeUsage>,
+    /// 接続されていない (外した) ドライブにあるファイル
+    pub offline: LibraryUsage,
 }
 
 #[tauri::command]
@@ -413,10 +481,11 @@ pub async fn get_storage_overview(app: AppHandle) -> Result<StorageOverview, Str
             log::warn!("[storage] file_size の取得に失敗しました: {e}");
         }
 
-        let (library, refs, quarantine_dirs, ai_enabled, ai_model_type) = {
+        let (rows, watch_dirs, refs, quarantine_dirs, ai_enabled, ai_model_type) = {
             let conn = state.conn_read()?;
             (
-                library_usage(&conn)?,
+                library_rows(&conn)?,
+                super::system::watch_dirs(&conn)?,
                 thumbnail_refs(&conn)?,
                 quarantine_dir_candidates(&conn)?,
                 setting(&conn, "ai_enabled")?.as_deref() == Some("true"),
@@ -436,7 +505,30 @@ pub async fn get_storage_overview(app: AppHandle) -> Result<StorageOverview, Str
         let ai_models = ai_model_usage(&app, &ai_model_type);
         let trash = trash_usage(&app, &existing_quarantine_dirs(quarantine_dirs));
 
-        Ok(StorageOverview { library, thumbnails, database_bytes, ai_model_bytes, ai_models, ai_enabled, trash })
+        let library = usage_of(&rows);
+        // サムネイルはキャッシュとデータの 2 か所にあるので、置き場所ごとに数える
+        let mut app_data: Vec<(PathBuf, u64)> = thumbnail_roots(&app)
+            .into_iter()
+            .map(|root| {
+                let bytes = files.iter().filter(|f| f.path.starts_with(&root)).map(|f| f.size).sum();
+                (root, bytes)
+            })
+            .collect();
+        app_data.push((data_dir.clone(), database_bytes + ai_model_bytes));
+        let (volumes, offline) =
+            usage_by_volume(&rows, &mut super::system::system_volumes(&app), &watch_dirs, &app_data);
+
+        Ok(StorageOverview {
+            library,
+            thumbnails,
+            database_bytes,
+            ai_model_bytes,
+            ai_models,
+            ai_enabled,
+            trash,
+            volumes,
+            offline,
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1183,6 +1275,40 @@ mod tests {
                 SizeBucket { key: "jpg".into(), count: 1, bytes: 10 },
             ]
         );
+    }
+
+    #[test]
+    fn usage_by_volume_splits_rows_and_app_data() {
+        let row = |path: &str, mt: &str, size: Option<i64>, missing: bool| LibraryRow {
+            path: path.into(),
+            media_type: mt.into(),
+            size,
+            missing,
+        };
+        let rows = vec![
+            row("/Users/me/a.mp4", "video", Some(10), false),
+            row("/Volumes/Ext/b.mkv", "video", Some(300), false),
+            row("/Volumes/Ext/c.jpg", "image", Some(5), false),
+            row("/Volumes/Ext/gone.mp4", "video", Some(999), true),
+            row("/Volumes/Gone/d.mp4", "video", Some(70), false),
+            row("https://example.com/", "video", None, false),
+        ];
+        let mut vols = crate::commands::system::Volumes::new(
+            crate::commands::system::tests::mounts(),
+            Path::new("/Users/me"),
+            |p: &Path| !p.starts_with("/Volumes/Gone"),
+        );
+        let app_data = vec![(PathBuf::from("/Users/me/Library/App"), 42)];
+        let (list, offline) = usage_by_volume(&rows, &mut vols, &[], &app_data);
+
+        let names: Vec<_> = list.iter().map(|v| v.volume.name.as_str()).collect();
+        assert_eq!(names, ["Macintosh HD", "Ext"]);
+        assert_eq!((list[0].library.count, list[0].library.bytes, list[0].app_data_bytes), (1, 10, 42));
+        assert!(list[0].volume.is_home);
+        assert_eq!((list[1].library.count, list[1].library.bytes, list[1].app_data_bytes), (2, 305, 0));
+        // 見つからない行はドライブ別には入れない
+        assert_eq!(list[1].library.missing_count, 0);
+        assert_eq!((offline.count, offline.bytes), (1, 70));
     }
 
     // ── query_candidates ─────────────────────────────────────────────────────

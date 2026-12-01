@@ -91,7 +91,7 @@ chuck-snap-stack/
 │   │   │   ├── silent_audio.rs # 無音の音声トラックの検出 (volumedetect。既定は数十か所を読む簡易判定、thorough で全体を読む)
 │   │   │   ├── ai.rs           # AI タグ提案 (ONNX)
 │   │   │   ├── link.rs         # URL メタデータ取得・リンクアセット DB
-│   │   │   ├── system.rs       # システム情報 (ディスク情報等)
+│   │   │   ├── system.rs       # ドライブ (ボリューム) ごとの容量。ホームのストレージ・整理画面のドライブ別
 │   │   │   ├── settings.rs     # アプリ設定・パス検出
 │   │   │   ├── utils.rs        # 検証ユーティリティ
 │   │   │   └── mod.rs
