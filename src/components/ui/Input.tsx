@@ -63,6 +63,10 @@ export function Input({
         readOnly={readOnly}
         value={value}
         aria-invalid={invalid || undefined}
+        // macOS の WebView が英単語の頭を大文字にしたり綴りを直したりしないようにする
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
         {...props}
       />
       {onClear && hasValue && !disabled && (
