@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { memo, useState, useEffect, useRef, useMemo } from 'react';
+import { useShallow } from 'zustand/shallow';
 import { useTranslation } from 'react-i18next';
 import { useTagStore, buildCategoryTree, flattenCategoryTree, getCategoryPath } from '../../store/useTagStore';
 import { useLibraryStore } from '../../store/useLibraryStore';
@@ -28,12 +29,32 @@ interface Props {
   dense?: boolean;
 }
 
-export function VideoOrganizerPanel({ video, dense = false }: Props) {
+/**
+ * 評価・カテゴリ・タグの編集欄。
+ * ミニプレイヤーでは再生位置が変わるたび (約 200ms ごと) に親が描画し直されるので、
+ * memo で包み、ストアも使う値だけを購読して余計な描画をしない (重い処理の最中にクリックを取りこぼさないため)。
+ */
+export const VideoOrganizerPanel = memo(function VideoOrganizerPanel({ video, dense = false }: Props) {
   const { t } = useTranslation();
   const { tags, categories, videoTags, addTagToVideo, removeTagFromVideo, setVideoCategory, fetchVideoTags, createTag } =
-    useTagStore();
-  const { fetchVideos, updateVideo, watchDirs, moveVideoFile } = useLibraryStore();
-  const { categoryMode } = useSettingsStore();
+    useTagStore(useShallow((s) => ({
+      tags: s.tags,
+      categories: s.categories,
+      videoTags: s.videoTags,
+      addTagToVideo: s.addTagToVideo,
+      removeTagFromVideo: s.removeTagFromVideo,
+      setVideoCategory: s.setVideoCategory,
+      fetchVideoTags: s.fetchVideoTags,
+      createTag: s.createTag,
+    })));
+  const { fetchVideos, updateVideo, patchVideo, watchDirs, moveVideoFile } = useLibraryStore(useShallow((s) => ({
+    fetchVideos: s.fetchVideos,
+    updateVideo: s.updateVideo,
+    patchVideo: s.patchVideo,
+    watchDirs: s.watchDirs,
+    moveVideoFile: s.moveVideoFile,
+  })));
+  const categoryMode = useSettingsStore((s) => s.categoryMode);
 
   const [localRating, setLocalRating] = useState(video.rating ?? 0);
   const [hoverRating, setHoverRating] = useState(0);
@@ -46,6 +67,12 @@ export function VideoOrganizerPanel({ video, dense = false }: Props) {
   const [categoryInput, setCategoryInput] = useState('');
   const [categoryInputFocused, setCategoryInputFocused] = useState(false);
   const categoryInputRef = useRef<HTMLInputElement>(null);
+  const tagInputRef = useRef<HTMLInputElement>(null);
+  // DB に書いている途中のタグ (画面には先に出している)
+  const [pendingTagIds, setPendingTagIds] = useState<ReadonlySet<number>>(() => new Set());
+  const [categoryPending, setCategoryPending] = useState(false);
+  // カテゴリを続けて変えたとき、古い書き込みの失敗で新しい選択を巻き戻さないための番号
+  const categoryRequestRef = useRef(0);
 
   const currentTags = videoTags[video.id] ?? [];
 
@@ -98,27 +125,79 @@ export function VideoOrganizerPanel({ video, dense = false }: Props) {
     usePlayerStore.getState().patchVideoFields(video.id, { rating: next });
   };
 
+  const markTagPending = (tagId: number, pending: boolean) => {
+    setPendingTagIds((prev) => {
+      const next = new Set(prev);
+      if (pending) next.add(tagId); else next.delete(tagId);
+      return next;
+    });
+  };
+
+  // ストアが先に画面へ出し、失敗したら元に戻す。ここでは保存中の印と失敗の知らせだけを受け持つ
+  const saveTag = async (tagId: number, op: (videoId: number, tagId: number) => Promise<void>) => {
+    markTagPending(tagId, true);
+    try {
+      await op(video.id, tagId);
+    } catch (e) {
+      console.error('[VideoOrganizerPanel] タグの保存に失敗:', e);
+      toast.error(t('detail.tagSaveFailed'));
+    } finally {
+      markTagPending(tagId, false);
+    }
+  };
+
   const handleAddTag = async (tag: Tag) => {
-    await addTagToVideo(video.id, tag.id);
     setTagInput('');
+    // 候補の行は mousedown を止めて入力欄のフォーカスを保っているので、選んだら自分で閉じる
+    tagInputRef.current?.blur();
+    await saveTag(tag.id, addTagToVideo);
   };
 
   const handleCreateAndAdd = async () => {
-    if (!tagInput.trim()) return;
-    const tag = await createTag(tagInput.trim(), newTagColor, newTagIcon);
-    await addTagToVideo(video.id, tag.id);
+    const name = tagInput.trim();
+    if (!name) return;
+    let tag: Tag;
+    try {
+      tag = await createTag(name, newTagColor, newTagIcon);
+    } catch (e) {
+      console.error('[VideoOrganizerPanel] タグの作成に失敗:', e);
+      toast.error(t('detail.tagSaveFailed'));
+      return;
+    }
     setTagInput('');
+    await saveTag(tag.id, addTagToVideo);
   };
 
   const handleRemoveTag = async (tagId: number) => {
-    await removeTagFromVideo(video.id, tagId);
+    await saveTag(tagId, removeTagFromVideo);
   };
 
   const handleCategoryChange = async (value: string) => {
-    setCategoryId(value);
+    const request = ++categoryRequestRef.current;
+    const prevValue = categoryId;
+    const prevCatId = prevValue ? Number(prevValue) : null;
     const catId = value ? Number(value) : null;
-    await setVideoCategory(video.id, catId);
+
+    // 先に画面 (この欄・ライブラリの一覧・プレイヤー) へ出す
+    setCategoryId(value);
+    setCategoryPending(true);
+    patchVideo(video.id, { category_id: catId });
     usePlayerStore.getState().patchVideoFields(video.id, { category_id: catId });
+
+    try {
+      await setVideoCategory(video.id, catId);
+    } catch (e) {
+      console.error('[VideoOrganizerPanel] カテゴリの保存に失敗:', e);
+      toast.error(t('detail.categorySaveFailed'));
+      if (request === categoryRequestRef.current) {
+        setCategoryId(prevValue);
+        patchVideo(video.id, { category_id: prevCatId });
+        usePlayerStore.getState().patchVideoFields(video.id, { category_id: prevCatId });
+        setCategoryPending(false);
+      }
+      return;
+    }
+    if (request === categoryRequestRef.current) setCategoryPending(false);
 
     if (moveFile) {
       const watchDir = findWatchDir(video.path, watchDirs);
@@ -134,7 +213,10 @@ export function VideoOrganizerPanel({ video, dense = false }: Props) {
       }
     }
 
-    await fetchVideos();
+    // 一覧はこの 1 件を書き換え済み。カテゴリで絞り込んでいるときだけ、出る・消えるが変わるので読み直す
+    if (useLibraryStore.getState().filterCategoryId !== null) {
+      await fetchVideos();
+    }
   };
 
   const shownRating = hoverRating || localRating;
@@ -169,6 +251,8 @@ export function VideoOrganizerPanel({ video, dense = false }: Props) {
           <div
             className={styles.trigger}
             data-focused={categoryInputFocused || undefined}
+            data-pending={categoryPending || undefined}
+            aria-busy={categoryPending || undefined}
             onClick={() => setCategoryInputFocused(true)}
           >
             {selectedCategory && !categoryInputFocused ? (
@@ -182,7 +266,7 @@ export function VideoOrganizerPanel({ video, dense = false }: Props) {
                   size="icon-sm"
                   title={t('detail.categoryClear')}
                   aria-label={t('detail.categoryClear')}
-                  onClick={(e) => { e.stopPropagation(); handleCategoryChange(''); }}
+                  onClick={(e) => { e.stopPropagation(); void handleCategoryChange(''); }}
                 >
                   <X aria-hidden />
                 </Button>
@@ -211,7 +295,9 @@ export function VideoOrganizerPanel({ video, dense = false }: Props) {
             <ChevronDown className={styles.chevron} aria-hidden />
           </div>
           {showCategorySuggestions && (
-            <div className={styles.menu} role="listbox">
+            // mousedown を止めて入力欄のフォーカスを保つ。止めないと、重い処理で描画が遅れたときに
+            // blur で閉じるのが click より先に来て、選んだはずの行が選ばれない
+            <div className={styles.menu} role="listbox" onMouseDown={(e) => e.preventDefault()}>
               {filteredCategories.length === 0 ? (
                 <p className={styles.menuEmpty}>{t('detail.noCategoryOptions')}</p>
               ) : (
@@ -225,9 +311,10 @@ export function VideoOrganizerPanel({ video, dense = false }: Props) {
                     data-selected={selectedCategory?.id === cat.id || undefined}
                     style={{ paddingInlineStart: `calc(var(--space-2) + ${depth * 14}px)` }}
                     onClick={() => {
-                      handleCategoryChange(cat.id.toString());
                       setCategoryInput('');
                       setCategoryInputFocused(false);
+                      categoryInputRef.current?.blur();
+                      void handleCategoryChange(cat.id.toString());
                     }}
                   >
                     <span className={styles.iconBadge} style={tagColorStyle(cat.color)}>
@@ -261,6 +348,8 @@ export function VideoOrganizerPanel({ video, dense = false }: Props) {
                 showIcon
                 onRemove={() => handleRemoveTag(tag.id)}
                 removeLabel={t('detail.removeTag', { name: tag.name })}
+                pending={pendingTagIds.has(tag.id)}
+                pendingLabel={t('detail.saving')}
               />
             ))
           ) : (
@@ -269,6 +358,7 @@ export function VideoOrganizerPanel({ video, dense = false }: Props) {
         </div>
         <div className={styles.combo}>
           <Input
+            ref={tagInputRef}
             size="md"
             className={styles.fullWidth}
             icon={<Plus />}
@@ -283,7 +373,8 @@ export function VideoOrganizerPanel({ video, dense = false }: Props) {
             }}
           />
           {showSuggestions && (
-            <div className={styles.menu} role="listbox">
+            // カテゴリと同じく mousedown を止めて、選ぶ前に閉じないようにする
+            <div className={styles.menu} role="listbox" onMouseDown={(e) => e.preventDefault()}>
               {filteredSuggestions.length === 0 && !tagInput && (
                 <p className={styles.menuEmpty}>{t('detail.noTagsAvailable')}</p>
               )}
@@ -294,7 +385,7 @@ export function VideoOrganizerPanel({ video, dense = false }: Props) {
                   role="option"
                   aria-selected={false}
                   className={styles.menuItem}
-                  onClick={() => handleAddTag(tag)}
+                  onClick={() => void handleAddTag(tag)}
                 >
                   <span className={styles.iconBadge} style={tagColorStyle(tag.color)}>
                     <MediaIcon icon={tag.icon ?? 'tag'} className={styles.badgeIcon} />
@@ -307,7 +398,7 @@ export function VideoOrganizerPanel({ video, dense = false }: Props) {
               ))}
               {tagInput && !exactMatch && (
                 // 新規作成: 色とアイコンを選んで作る (input の blur で閉じないよう mousedown を止める)
-                <div className={styles.create} onMouseDown={(e) => e.preventDefault()}>
+                <div className={styles.create}>
                   <div className={styles.createRow}>
                     <span className={styles.createLabel}>{t('detail.newTagColor')}</span>
                     <ColorSwatches value={newTagColor} onChange={setNewTagColor} label={t('detail.newTagColor')} />
@@ -330,4 +421,4 @@ export function VideoOrganizerPanel({ video, dense = false }: Props) {
       </div>
     </div>
   );
-}
+});

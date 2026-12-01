@@ -19,15 +19,25 @@ interface Props {
   size?: 'sm' | 'md';
   /** 末尾に添える要素 (件数など) */
   children?: ReactNode;
+  /** DB に書いている途中 (薄く表示する) */
+  pending?: boolean;
+  pendingLabel?: string;
 }
 
 /**
  * タグのチップ。タグ色をうっすら敷いた背景 + 同系色の文字で表示する
  * (色ベタ塗り + 白文字だと色によって読みにくく、主張も強すぎるため)。
  */
-export function TagBadge({ tag, onRemove, removeLabel, showIcon = false, size = 'md', children }: Props) {
+export function TagBadge({ tag, onRemove, removeLabel, showIcon = false, size = 'md', children, pending = false, pendingLabel }: Props) {
   return (
-    <span className={styles.chip} data-size={size} style={tagColorStyle(tag.color)}>
+    <span
+      className={styles.chip}
+      data-size={size}
+      data-pending={pending || undefined}
+      aria-busy={pending || undefined}
+      title={pending ? pendingLabel : undefined}
+      style={tagColorStyle(tag.color)}
+    >
       {showIcon && <MediaIcon icon={tag.icon ?? 'tag'} className={styles.icon} />}
       <span className={styles.label}>{tag.name}</span>
       {children}
