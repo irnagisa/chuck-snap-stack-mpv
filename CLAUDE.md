@@ -80,6 +80,7 @@ chuck-snap-stack/
 │   │   │   ├── db_export.rs    # バックアップ・エクスポート
 │   │   │   ├── download.rs     # HTTP ダウンロード
 │   │   │   ├── transcode.rs    # ffmpeg 変換 (AV1 / HEVC / 音声だけ / トラック整理・切り詰め)
+│   │   │   ├── transcode_playback.rs # 再生中に変換の ffmpeg を止める・間引く (SIGSTOP / SIGCONT、設定 transcode_during_playback)
 │   │   │   ├── webp_thumb.rs   # サムネイルの WebP 書き出し (libwebp なしの ffmpeg は PNG 経由)
 │   │   │   ├── ytdlp.rs        # yt-dlp 連携
 │   │   │   ├── watcher.rs      # ファイルシステム監視
@@ -365,6 +366,7 @@ const result = await invoke<ReturnType>('command_name', { param: 'value' });
 |---|---|---|
 | `download://progress` | `{percent, downloaded, total, filename, speed}` | HTTP ダウンロード進捗 |
 | `transcode://progress` | `{percent, filename}` | トランスコード進捗 |
+| `transcode://held` | `boolean` | 再生中のため変換を止めている (設定「再生中の変換」が「止める」のとき) |
 | `ytdlp://progress` | `{percent, filename, status}` | yt-dlp ダウンロード進捗 |
 | `thumbnail://progress` | `{current, total}` | サムネイル生成進捗 |
 | `phash://progress` | `{current, total}` | pHash 計算進捗 |
@@ -404,6 +406,7 @@ unlisten();
 - IPC ソケットパスは一時ディレクトリに作成し、アプリ終了時に削除する
 - 大量のメディアファイルスキャンは `tokio::task::spawn_blocking` でブロッキング I/O を処理
 - CPU 負荷の高い処理 (transcode) も `spawn_blocking` を使う
+- 変換の ffmpeg は `utils::background_std_command` (macOS は `taskpolicy -c utility`) で優先度を下げて起動する。mpv は `--hwdec=auto-safe`。再生中の扱いは設定 `transcode_during_playback` (continue / throttle / pause、既定 continue) で、mpv の pause と idle-active から決めた「再生中」(`mpv::playing_flag`) を `transcode_playback::PlaybackGovernor` が見て ffmpeg に SIGSTOP / SIGCONT を送る (Unix のみ)
 - AV1 変換は SVT-AV1 (`libsvtav1`) を優先し、無い ffmpeg (evermeet.cx の Intel Mac 向けビルドなど) では libaom (`libaom-av1`) で代わりにする。使えるエンコーダーは `ffmpeg -encoders` で調べる
 - HEVC 変換 (`hevc_videotoolbox`) は Intel Mac で画質指定 `-q:v` が使えないためビットレート指定にしている。8 ビット入力は `-pix_fmt nv12` を明示しないと失敗する。libopus は `5.1(side)` 等の配置を受け付けないので `aformat` で並べ替える
 - サムネイルは WebP 形式で生成 (ffmpeg 使用、`webp_thumb::ffmpeg_to_webp` を通す)。WebP の書き出しには libwebp 入りの ffmpeg が要るが、Homebrew の `ffmpeg` など libwebp なしの配布もあるため、書けない ffmpeg では PNG で取り出して `webp` クレートで非可逆 WebP にする。`start_web_server` で組み込み HTTP サーバー (axum) を起動してフロントエンドへ配信する

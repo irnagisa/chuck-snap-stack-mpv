@@ -773,6 +773,7 @@ dependencies = [
  "csv",
  "futures-util",
  "image",
+ "libc",
  "log",
  "ndarray",
  "notify",

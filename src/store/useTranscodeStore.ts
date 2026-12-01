@@ -72,6 +72,8 @@ interface TranscodeStore {
   /** 待機中のジョブ (先頭から順に処理) */
   queue: TranscodeJob[];
   progress: TranscodeProgressPayload | null;
+  /** 再生中のため変換を止めている (設定「再生中の変換」が「止める」のとき) */
+  heldForPlayback: boolean;
   batch: TranscodeBatch;
   /** バッチが終了し、結果を表示中 */
   isDone: boolean;
@@ -224,6 +226,12 @@ export const useTranscodeStore = create<TranscodeStore>((set, get) => {
     _processing = true;
 
     let unlisten: UnlistenFn | null = null;
+    let unlistenHeld: UnlistenFn | null = null;
+    try {
+      unlistenHeld = await listen<boolean>('transcode://held', (e) => set({ heldForPlayback: e.payload }));
+    } catch (e) {
+      console.error('[transcode] held リスナー登録失敗:', e);
+    }
     try {
       unlisten = await listen<TranscodeProgressPayload>('transcode://progress', (e) => {
         set({ progress: e.payload });
@@ -238,7 +246,7 @@ export const useTranscodeStore = create<TranscodeStore>((set, get) => {
     try {
       for (let job = get().queue[0]; job; job = get().queue[0]) {
         _cancelRequested = false;
-        set((s) => ({ current: job, queue: s.queue.slice(1), progress: null }));
+        set((s) => ({ current: job, queue: s.queue.slice(1), progress: null, heldForPlayback: false }));
         const outcome = await runJob(job);
         if (outcome === 'cancelled' || outcome === 'skipped') {
           set((s) => ({ batch: { ...s.batch, total: s.batch.total - 1 } }));
@@ -246,12 +254,13 @@ export const useTranscodeStore = create<TranscodeStore>((set, get) => {
       }
     } finally {
       unlisten?.();
+      unlistenHeld?.();
       _processing = false;
       _cancelRequested = false;
       const { batch, lastError } = get();
       const finished = finishedCount(batch);
       // すべてキャンセルされた場合は何も表示しない
-      set({ current: null, progress: null, isDone: finished > 0, ...(finished === 0 && { batch: EMPTY_BATCH, lastError: null }) });
+      set({ current: null, progress: null, heldForPlayback: false, isDone: finished > 0, ...(finished === 0 && { batch: EMPTY_BATCH, lastError: null }) });
       if (finished > 0) notifyBatchFinished(batch, lastError);
     }
   }
@@ -260,6 +269,7 @@ export const useTranscodeStore = create<TranscodeStore>((set, get) => {
     current: null,
     queue: [],
     progress: null,
+    heldForPlayback: false,
     batch: EMPTY_BATCH,
     isDone: false,
     lastError: null,

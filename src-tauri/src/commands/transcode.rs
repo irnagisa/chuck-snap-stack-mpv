@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 use tauri_plugin_notification::NotificationExt;
 
+use super::mpv::{playing_flag, SharedMpvState};
 use super::settings::SharedAppSettings;
+use super::transcode_playback::PlaybackGovernor;
 use super::webp_thumb::{encoder_listed, list_encoders};
 use super::utils::{background_std_command, normalize_path_str, resolve_unique_path, validate_video_path};
 use crate::db::DbState;
@@ -102,6 +104,7 @@ pub async fn transcode_video(
     state: tauri::State<'_, TranscodeState>,
     db_state: tauri::State<'_, DbState>,
     app_settings: tauri::State<'_, SharedAppSettings>,
+    mpv_state: tauri::State<'_, SharedMpvState>,
     input_path: String,
     duration_secs: f64,
     mode: TranscodeMode,
@@ -186,6 +189,8 @@ pub async fn transcode_video(
     let cancel_flag = state.cancel_flag.clone();
     let current_output = state.current_output.clone();
     let current_child = state.current_child.clone();
+    let mpv_playing = playing_flag(mpv_state.inner())?;
+    let settings_for_governor = Arc::clone(app_settings.inner());
 
     let result = tokio::task::spawn_blocking({
         let app = app.clone();
@@ -254,6 +259,14 @@ pub async fn transcode_video(
                     child.wait().ok();
                     return Err("ffmpeg プロセスの登録に失敗しました".to_string());
                 }
+                // 再生中は設定に従って止める (このくり返しを抜けると見張りも終わる)
+                let _governor = PlaybackGovernor::start(
+                    app.clone(),
+                    Arc::clone(&current_child),
+                    Arc::clone(&mpv_playing),
+                    Arc::clone(&settings_for_governor),
+                    Arc::clone(&cancel_flag),
+                );
 
                 let start = std::time::Instant::now();
                 let mut out_time_us: u64 = 0;

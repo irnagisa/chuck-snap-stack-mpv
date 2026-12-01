@@ -89,7 +89,7 @@ export function ThumbnailActivity() {
 
 export function TranscodeActivity() {
   const { t } = useTranslation();
-  const { current, queue, progress, batch, isDone, lastError, cancel, cancelAll, removeFromQueue, dismiss } =
+  const { current, queue, progress, heldForPlayback, batch, isDone, lastError, cancel, cancelAll, removeFromQueue, dismiss } =
     useTranscodeStore();
   const [showQueue, setShowQueue] = useState(false);
 
@@ -142,7 +142,9 @@ export function TranscodeActivity() {
           {batch.total > 1 && `${finishedCount(batch) + 1}/${batch.total} · `}
           {percent != null ? `${percent.toFixed(1)}%` : t("app.transcodeStarting")}
         </span>
-        {progress?.speed && progress.speed !== "N/A" && <span>{progress.speed}</span>}
+        {heldForPlayback
+          ? <span>{t("app.transcodeHeldForPlayback")}</span>
+          : progress?.speed && progress.speed !== "N/A" && <span>{progress.speed}</span>}
       </div>
 
       {queue.length > 0 && (

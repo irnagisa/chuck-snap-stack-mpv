@@ -23,6 +23,7 @@
     "transcodeSuccess": "转码完成: {{name}}",
     "transcodeInProgress": "正在转换：{{name}}",
     "transcodeStarting": "启动中...",
+    "transcodeHeldForPlayback": "播放中，已暂停",
     "transcodeCancel": "取消",
     "transcodeDismiss": "✕",
     "shuffleAll": "全部",
@@ -212,7 +213,12 @@
     "aiModelUninstallConfirmDesc": "模型文件将被删除。如需再次使用 AI 标签建议，需要重新安装。",
     "aiModelUninstallConfirm": "卸载",
     "backgroundChecks": "在后台进行整理检查",
-    "backgroundChecksDesc": "空闲时逐步计算用于重复检测的 pHash，并快速检查静音音轨。播放或转换时暂停"
+    "backgroundChecksDesc": "空闲时逐步计算用于重复检测的 pHash，并快速检查静音音轨。播放或转换时暂停",
+    "transcodeDuringPlayback": "播放时的转换",
+    "transcodeDuringPlaybackDesc": "转换与播放同时进行时如何分配 CPU。“减速”只在一半时间内进行转换，“暂停”在播放期间停止转换（暂停播放后继续）",
+    "transcodeDuringPlaybackContinue": "照常",
+    "transcodeDuringPlaybackThrottle": "减速",
+    "transcodeDuringPlaybackPause": "暂停"
   },
   "keybindings": {
     "pause": "播放/暂停",

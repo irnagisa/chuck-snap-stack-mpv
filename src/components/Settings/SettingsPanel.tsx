@@ -6,7 +6,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import {
   useSettingsStore, type AppSettings, type KeyAction, type Theme, type CategoryMode,
-  type AiModelType, KEY_ACTION_KEYS, DEFAULT_KEYBINDINGS,
+  type AiModelType, type TranscodeDuringPlayback, KEY_ACTION_KEYS, DEFAULT_KEYBINDINGS,
 } from "../../store/useSettingsStore";
 import { useLibraryStore } from "../../store/useLibraryStore";
 import { toast } from "../../store/useToastStore";
@@ -71,10 +71,10 @@ const KEY_ACTION_ORDER: KeyAction[] = [
 
 export function SettingsPanel({ onClose }: Props) {
   const { t } = useTranslation();
-  const { mpvPath, ffmpegPath, ffprobePath, ytdlpPath, downloadDir, screenshotDir, keybindings, theme, autoPlayNext, hoverPreviewEnabled, language, categoryMode, aiEnabled, aiModelType, backgroundChecks, saveSettings, saveKeybindings, setCategoryMode, setAiModelType } = useSettingsStore();
+  const { mpvPath, ffmpegPath, ffprobePath, ytdlpPath, downloadDir, screenshotDir, keybindings, theme, autoPlayNext, hoverPreviewEnabled, language, categoryMode, aiEnabled, aiModelType, backgroundChecks, transcodeDuringPlayback, saveSettings, saveKeybindings, setCategoryMode, setAiModelType } = useSettingsStore();
   const { watchDirs, scanAndImport, removeWatchDir, isScanning, isThumbnailGenerating } = useLibraryStore();
 
-  const [local, setLocal] = useState<AppSettings>({ mpvPath, ffmpegPath, ffprobePath, ytdlpPath, downloadDir, screenshotDir, keybindings, theme, autoPlayNext, hoverPreviewEnabled, language, categoryMode, aiEnabled, aiModelType, backgroundChecks });
+  const [local, setLocal] = useState<AppSettings>({ mpvPath, ffmpegPath, ffprobePath, ytdlpPath, downloadDir, screenshotDir, keybindings, theme, autoPlayNext, hoverPreviewEnabled, language, categoryMode, aiEnabled, aiModelType, backgroundChecks, transcodeDuringPlayback });
   const [isSaving, setIsSaving] = useState(false);
   const [removingPath, setRemovingPath] = useState<string | null>(null);
   const [capturingAction, setCapturingAction] = useState<KeyAction | null>(null);
@@ -378,6 +378,19 @@ export function SettingsPanel({ onClose }: Props) {
                 aria-label={t('settings.hoverPreview')}
               />
             </SettingRow>
+            <Field label={t('settings.transcodeDuringPlayback')} help={t('settings.transcodeDuringPlaybackDesc')}>
+              <SegmentedControl<TranscodeDuringPlayback>
+                size="md"
+                aria-label={t('settings.transcodeDuringPlayback')}
+                value={local.transcodeDuringPlayback}
+                onValueChange={(v) => setLocal((prev) => ({ ...prev, transcodeDuringPlayback: v }))}
+                options={[
+                  { value: 'continue', label: t('settings.transcodeDuringPlaybackContinue') },
+                  { value: 'throttle', label: t('settings.transcodeDuringPlaybackThrottle') },
+                  { value: 'pause', label: t('settings.transcodeDuringPlaybackPause') },
+                ]}
+              />
+            </Field>
           </Section>
 
           {/* カテゴリモード */}

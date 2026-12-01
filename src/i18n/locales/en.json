@@ -23,6 +23,7 @@
     "transcodeSuccess": "Transcode complete: {{name}}",
     "transcodeInProgress": "Converting: {{name}}",
     "transcodeStarting": "Starting...",
+    "transcodeHeldForPlayback": "Paused while playing",
     "transcodeCancel": "Cancel",
     "transcodeDismiss": "✕",
     "shuffleAll": "All",
@@ -212,7 +213,12 @@
     "aiModelUninstallConfirmDesc": "The model files will be deleted. You will need to reinstall to use AI tag suggestions again.",
     "aiModelUninstallConfirm": "Uninstall",
     "backgroundChecks": "Run cleanup checks in the background",
-    "backgroundChecksDesc": "While the app is idle, gradually compute pHashes for duplicate detection and quick silent-track checks. Pauses during playback and conversion"
+    "backgroundChecksDesc": "While the app is idle, gradually compute pHashes for duplicate detection and quick silent-track checks. Pauses during playback and conversion",
+    "transcodeDuringPlayback": "Conversion during playback",
+    "transcodeDuringPlaybackDesc": "How to share the CPU when conversion and playback overlap. \"Reduced\" runs the conversion half the time; \"Pause\" stops it while playing (it resumes when you pause)",
+    "transcodeDuringPlaybackContinue": "Keep going",
+    "transcodeDuringPlaybackThrottle": "Reduced",
+    "transcodeDuringPlaybackPause": "Pause"
   },
   "keybindings": {
     "pause": "Play/Pause",
