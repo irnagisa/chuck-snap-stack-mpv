@@ -95,25 +95,36 @@ pub struct UnprobedVideo {
 }
 
 /// まだ調べていない (または調べた後にファイルが変わった) 高ビットレートの動画を大きい順に返す
-fn query_unprobed(conn: &rusqlite::Connection, limit: Option<i64>) -> Result<Vec<UnprobedVideo>, String> {
-    let filter = super::storage::high_bitrate_unprobed_filter();
+fn query_unprobed(
+    conn: &rusqlite::Connection,
+    limit: Option<i64>,
+    dir: Option<&str>,
+) -> Result<Vec<UnprobedVideo>, String> {
+    use super::storage::{dir_pattern, high_bitrate_unprobed_filter, DIR_FILTER};
+    let filter = high_bitrate_unprobed_filter();
     let mut stmt = conn
-        .prepare(&format!("SELECT id FROM videos WHERE {filter} ORDER BY file_size DESC, id LIMIT ?1"))
+        .prepare(&format!("SELECT id FROM videos WHERE {filter} {DIR_FILTER} ORDER BY file_size DESC, id LIMIT :limit"))
         .map_err(|e| e.to_string())?;
+    let params = rusqlite::named_params! {
+        ":limit": limit.filter(|n| *n >= 0).unwrap_or(-1),
+        ":dir": dir_pattern(dir),
+    };
     let rows = stmt
-        .query_map([limit.filter(|n| *n >= 0).unwrap_or(-1)], |r| Ok(UnprobedVideo { id: r.get(0)? }))
+        .query_map(params, |r| Ok(UnprobedVideo { id: r.get(0)? }))
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
 
-/// 整理画面の「高ビットレート」に出る動画のうち、まだ映像の情報を調べていないもの (大きい順、`limit` 件まで)
+/// 整理画面の「高ビットレート」に出る動画のうち、まだ映像の情報を調べていないもの
+/// (大きい順、`limit` 件まで。`dir` を渡すとそのフォルダの中だけ)
 #[tauri::command]
 pub async fn get_videos_without_probe(
     db_state: tauri::State<'_, DbState>,
     limit: Option<i64>,
+    dir: Option<String>,
 ) -> Result<Vec<UnprobedVideo>, String> {
     let conn = db_state.conn_read()?;
-    query_unprobed(&conn, limit)
+    query_unprobed(&conn, limit, dir.as_deref())
 }
 
 /// 1 本の動画の映像の情報を ffprobe で調べて保存する (ファイルの先頭を読むだけなので軽い)
