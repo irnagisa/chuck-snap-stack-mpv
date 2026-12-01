@@ -195,6 +195,9 @@ export function VideoOrganizerPanel({ video, dense = false }: Props) {
                   className={styles.triggerInput}
                   placeholder={t('detail.categorySearchPlaceholder')}
                   aria-label={t('detail.categoryPick')}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={categoryInput}
                   onChange={(e) => setCategoryInput(e.target.value)}
                   onFocus={() => setCategoryInputFocused(true)}
