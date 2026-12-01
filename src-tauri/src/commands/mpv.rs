@@ -477,6 +477,8 @@ pub async fn play(
         .args([
             "--idle",
             "--no-terminal",
+            // 使えるときはハードウェアデコード (macOS は VideoToolbox) にして、変換などで CPU が埋まっていても再生を詰まらせない
+            "--hwdec=auto-safe",
             "--autofit-smaller=75%x75%",
             "--autofit-larger=95%x95%",
             "--cache=yes",

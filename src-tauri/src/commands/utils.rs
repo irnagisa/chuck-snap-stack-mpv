@@ -21,16 +21,22 @@ pub fn normalize_path_str(s: &str) -> String {
 /// macOS では `taskpolicy -c utility` を通して CPU と読み書きの優先度を下げ、
 /// 再生や他のアプリの操作を先に回す (taskpolicy は exec で置き換わるので、pid は ffmpeg 自身になる)
 pub fn background_command(program: &str) -> tokio::process::Command {
+    tokio::process::Command::from(background_std_command(program))
+}
+
+/// `background_command` の同期版 (std::process::Command)。変換のように結果を急がない
+/// 長い処理で使う。優先度を下げても空いている CPU は使い切るので、他に何もしていなければ速さはほぼ変わらない
+pub fn background_std_command(program: &str) -> std::process::Command {
     #[cfg(target_os = "macos")]
     {
         const TASKPOLICY: &str = "/usr/sbin/taskpolicy";
         if Path::new(TASKPOLICY).exists() {
-            let mut cmd = tokio::process::Command::new(TASKPOLICY);
+            let mut cmd = std::process::Command::new(TASKPOLICY);
             cmd.args(["-c", "utility", program]);
             return cmd;
         }
     }
-    tokio::process::Command::new(program)
+    std::process::Command::new(program)
 }
 
 /// 絶対パスであり `..` コンポーネントや制御文字を含まないことを検証する。
