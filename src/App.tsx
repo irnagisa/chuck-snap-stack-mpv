@@ -140,7 +140,7 @@ function App() {
   } | null>(null);
 
   const libraryRef = useRef<LibraryViewHandle>(null);
-  const pendingScrollIdRef = useRef<number | null>(null);
+  const pendingScrollRef = useRef<{ id: number; delay: number } | null>(null);
 
   // Debounce search
   useEffect(() => {
@@ -159,12 +159,12 @@ function App() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentVideo?.id]);
 
-  // 詳細パネル対象が変わったらライブラリをスクロール
-  useEffect(() => {
-    const targetId = detailVideo?.id;
-    if (!targetId) return;
-    const inPage = videos.find((v) => v.id === targetId);
-    if (inPage) { libraryRef.current?.scrollToId(targetId); return; }
+  // 指定の動画が載っているページへ移ってスクロールする (今のページにあればスクロールだけ)
+  const revealVideo = (targetId: number, scrollDelay = 80) => {
+    if (useLibraryStore.getState().videos.some((v) => v.id === targetId)) {
+      setTimeout(() => libraryRef.current?.scrollToId(targetId), scrollDelay);
+      return;
+    }
     const {
       filterSearch, filterCategoryId, filterTagIds, filterTagMode,
       filterMinRating, filterRatingMode, filterHasAudio, filterMinDuration, filterMaxDuration,
@@ -183,19 +183,38 @@ function App() {
       },
     }).then((page) => {
       if (page == null) return;
-      pendingScrollIdRef.current = targetId;
+      pendingScrollRef.current = { id: targetId, delay: scrollDelay };
       handleSetPage(page);
     }).catch(() => {});
+  };
+
+  // 詳細パネル対象が変わったらライブラリをスクロール
+  useEffect(() => {
+    const targetId = detailVideo?.id;
+    if (!targetId) return;
+    revealVideo(targetId);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detailVideo?.id]);
 
+  // ミニプレイヤーから戻ったら、最後に再生していた動画のページ・位置に合わせる
+  // (ライブラリはマウントし直し、ウィンドウも元の大きさに戻るので、列数が決まるのを待ってからスクロールする)
+  const wasMiniPlayerRef = useRef(isMiniPlayer);
+  useEffect(() => {
+    const wasMini = wasMiniPlayerRef.current;
+    wasMiniPlayerRef.current = isMiniPlayer;
+    if (!wasMini || isMiniPlayer) return;
+    const targetId = usePlayerStore.getState().currentVideo?.id;
+    if (targetId != null) revealVideo(targetId, 400);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMiniPlayer]);
+
   // ページ移動後に pendingScroll を消化
   useEffect(() => {
-    const pendingId = pendingScrollIdRef.current;
-    if (!pendingId) return;
-    if (videos.find((v) => v.id === pendingId)) {
-      pendingScrollIdRef.current = null;
-      setTimeout(() => libraryRef.current?.scrollToId(pendingId), 80);
+    const pending = pendingScrollRef.current;
+    if (!pending) return;
+    if (videos.find((v) => v.id === pending.id)) {
+      pendingScrollRef.current = null;
+      setTimeout(() => libraryRef.current?.scrollToId(pending.id), pending.delay);
     }
   }, [videos]);
 
