@@ -46,6 +46,11 @@ export type CategoryMode = 'virtual' | 'sync';
 
 export type AiModelType = 'wd-tagger' | 'joytag';
 
+/** 再生中に変換をどうするか (src-tauri/src/commands/settings.rs の TranscodeDuringPlayback) */
+export type TranscodeDuringPlayback = 'continue' | 'throttle' | 'pause';
+
+const TRANSCODE_DURING_PLAYBACK: readonly TranscodeDuringPlayback[] = ['continue', 'throttle', 'pause'];
+
 export interface AppSettings {
   mpvPath: string;
   ffmpegPath: string;
@@ -63,6 +68,8 @@ export interface AppSettings {
   aiModelType: AiModelType;
   /** 何もしていないとき、整理画面の確認 (pHash・無音の簡易判定) を裏で少しずつ進める */
   backgroundChecks: boolean;
+  /** 再生中の変換: そのまま続ける / 半分の時間だけ動かす / 止める */
+  transcodeDuringPlayback: TranscodeDuringPlayback;
 }
 
 const DEFAULTS: AppSettings = {
@@ -81,6 +88,7 @@ const DEFAULTS: AppSettings = {
   aiEnabled: false,
   aiModelType: 'wd-tagger',
   backgroundChecks: true,
+  transcodeDuringPlayback: 'continue',
 };
 
 interface SettingsStore extends AppSettings {
@@ -98,6 +106,7 @@ async function syncToRust(settings: AppSettings) {
     ffmpegPath: settings.ffmpegPath,
     ffprobePath: settings.ffprobePath,
     ytdlpPath: settings.ytdlpPath,
+    transcodeDuringPlayback: settings.transcodeDuringPlayback,
   });
 }
 
@@ -150,6 +159,7 @@ export const useSettingsStore = create<SettingsStore>((set) => ({
       aiEnabled: map["ai_enabled"] === "true",
       aiModelType: (map["ai_model_type"] as AiModelType | undefined) ?? 'wd-tagger',
       backgroundChecks: map["background_checks"] !== "false",
+      transcodeDuringPlayback: TRANSCODE_DURING_PLAYBACK.find((v) => v === map["transcode_during_playback"]) ?? DEFAULTS.transcodeDuringPlayback,
     };
 
     set({ ...settings, isLoaded: true });
@@ -171,6 +181,7 @@ export const useSettingsStore = create<SettingsStore>((set) => ({
       aiEnabled: settings.aiEnabled,
     });
     await invoke("db_set_setting", { key: "background_checks", value: String(settings.backgroundChecks) });
+    await invoke("db_set_setting", { key: "transcode_during_playback", value: settings.transcodeDuringPlayback });
     await i18n.changeLanguage(settings.language);
     // categoryMode・aiModelType は独立したコマンドで管理するため上書きしない
     set((state) => ({ ...settings, categoryMode: state.categoryMode, aiModelType: state.aiModelType }));

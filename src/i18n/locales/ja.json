@@ -23,6 +23,7 @@
     "transcodeSuccess": "変換完了: {{name}}",
     "transcodeInProgress": "変換中: {{name}}",
     "transcodeStarting": "開始中...",
+    "transcodeHeldForPlayback": "再生中のため止めています",
     "transcodeCancel": "キャンセル",
     "transcodeDismiss": "✕",
     "shuffleAll": "全件",
@@ -212,7 +213,12 @@
     "aiModelUninstallConfirmDesc": "モデルファイルが削除されます。再度 AI タグ提案を使用するには再インストールが必要です。",
     "aiModelUninstallConfirm": "アンインストール",
     "backgroundChecks": "整理用の確認を裏で進める",
-    "backgroundChecksDesc": "何もしていないとき、重複の比較に使う pHash と無音のトラックの簡易判定を少しずつ済ませておきます。再生中・変換中は休みます"
+    "backgroundChecksDesc": "何もしていないとき、重複の比較に使う pHash と無音のトラックの簡易判定を少しずつ済ませておきます。再生中・変換中は休みます",
+    "transcodeDuringPlayback": "再生中の変換",
+    "transcodeDuringPlaybackDesc": "変換と再生が重なったときの CPU の分け方。「控えめ」は半分の時間だけ変換を進め、「止める」は再生しているあいだ変換を止めます (一時停止すると再開します)",
+    "transcodeDuringPlaybackContinue": "そのまま",
+    "transcodeDuringPlaybackThrottle": "控えめ",
+    "transcodeDuringPlaybackPause": "止める"
   },
   "keybindings": {
     "pause": "一時停止/再開",

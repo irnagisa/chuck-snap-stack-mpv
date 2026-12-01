@@ -4,7 +4,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         Arc, Mutex,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -131,6 +131,9 @@ pub struct MpvState {
     generation: Arc<AtomicU32>,
     /// 送信専用の永続 IPC ライタ。
     writer: Option<Arc<Mutex<IpcStream>>>,
+    /// 再生している (一時停止でもアイドルでもない) か。変換を再生中に休ませるのに使う (`transcode`)。
+    /// mpv を起動し直しても同じものを使い続ける
+    playing: Arc<AtomicBool>,
 }
 
 pub type SharedMpvState = Arc<Mutex<MpvState>>;
@@ -141,8 +144,14 @@ impl MpvState {
             process: None,
             generation: Arc::new(AtomicU32::new(0)),
             writer: None,
+            playing: Arc::new(AtomicBool::new(false)),
         }))
     }
+}
+
+/// mpv が再生しているか (一時停止・アイドル・未起動なら false) を読むためのフラグ
+pub fn playing_flag(state: &SharedMpvState) -> Result<Arc<AtomicBool>, String> {
+    Ok(Arc::clone(&state.lock().map_err(|e| e.to_string())?.playing))
 }
 
 // ----- IPC ヘルパー -----
@@ -214,6 +223,7 @@ fn connect_and_start_reader(
     let stream = connect_ipc()?;
     let read_stream = stream.try_clone().map_err(|e| e.to_string())?;
     let writer = Arc::new(Mutex::new(stream));
+    let playing = Arc::clone(&state.lock().map_err(|e| e.to_string())?.playing);
 
     // プロパティ購読コマンドを送信
     {
@@ -222,6 +232,7 @@ fn connect_and_start_reader(
             json!({"command": ["observe_property", 1, "playback-time"]}),
             json!({"command": ["observe_property", 2, "pause"]}),
             json!({"command": ["observe_property", 3, "duration"]}),
+            json!({"command": ["observe_property", 4, "idle-active"]}),
         ] {
             let msg = cmd.to_string() + "\n";
             w.write_all(msg.as_bytes()).map_err(|e| e.to_string())?;
@@ -235,12 +246,22 @@ fn connect_and_start_reader(
         let mut reader = BufReader::new(read_stream);
         // playback-time は ~200ms に1回だけ emit してスロットリング
         let mut last_playback_emit_ms: u64 = 0;
+        // 再生しているか (`playing`) は pause と idle-active から決める。どちらも購読した直後に今の値が届く
+        let mut paused = false;
+        let mut idle = true;
+        // 新しい世代のリーダーが値を持つので、古い世代は playing に触らない
+        let set_playing = |paused: bool, idle: bool| {
+            if gen_counter.load(Ordering::Acquire) == current_gen {
+                playing.store(!paused && !idle, Ordering::Release);
+            }
+        };
         loop {
             let mut line = String::new();
             match reader.read_line(&mut line) {
                 Ok(0) => {
                     // EOF: mpv プロセスが終了した
                     log::debug!("[reader gen={current_gen}] EOF 受信");
+                    set_playing(true, true);
                     let is_current = gen_counter.load(Ordering::Acquire) == current_gen;
                     if is_current {
                         // ソケット参照をクリアし、ゾンビプロセス回収はバックグラウンドへ
@@ -272,6 +293,7 @@ fn connect_and_start_reader(
                 Err(e) => {
                     // I/O エラー (ECONNRESET 等): EOF と同様にクリーンアップして終了する
                     log::debug!("[reader gen={current_gen}] read error: {e} → cleanup");
+                    set_playing(true, true);
                     let is_current = gen_counter.load(Ordering::Acquire) == current_gen;
                     if is_current {
                         let child_opt = state.lock().ok().and_then(|mut s| {
@@ -323,8 +345,13 @@ fn connect_and_start_reader(
                             }
                         }
                         "pause" => {
-                            let paused = val["data"].as_bool().unwrap_or(false);
+                            paused = val["data"].as_bool().unwrap_or(false);
+                            set_playing(paused, idle);
                             let _ = app.emit("mpv://pause", paused);
+                        }
+                        "idle-active" => {
+                            idle = val["data"].as_bool().unwrap_or(false);
+                            set_playing(paused, idle);
                         }
                         "duration" => {
                             if let Some(d) = val["data"].as_f64() {
@@ -459,6 +486,8 @@ pub async fn play(
         let mut s = state.lock().map_err(|e| e.to_string())?;
         s.writer = None;
         s.generation.fetch_add(1, Ordering::SeqCst);
+        // 新しい mpv のリーダーが pause / idle-active を受け取るまでは再生していない扱い
+        s.playing.store(false, Ordering::Release);
         let gen_counter = Arc::clone(&s.generation);
         (s.process.take(), gen_counter)
     };
@@ -745,6 +774,7 @@ pub async fn quit_mpv(state: tauri::State<'_, SharedMpvState>) -> Result<(), Str
         // generation をインクリメントしてリーダースレッドが mpv://closed を
         // emit しないようにする（ユーザー操作による明示的な終了のため不要）
         s.generation.fetch_add(1, Ordering::SeqCst);
+        s.playing.store(false, Ordering::Release);
         (s.writer.take(), s.process.take())
     };
 
@@ -790,6 +820,7 @@ pub fn kill_on_exit(state: &SharedMpvState) {
     let (writer_opt, child_opt) = {
         let Ok(mut s) = state.lock() else { return };
         s.generation.fetch_add(1, Ordering::SeqCst);
+        s.playing.store(false, Ordering::Release);
         (s.writer.take(), s.process.take())
     };
 

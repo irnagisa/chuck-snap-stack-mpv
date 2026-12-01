@@ -15,6 +15,7 @@ pub mod media_probe;
 pub mod mpv;
 pub mod settings;
 pub mod transcode;
+mod transcode_playback;
 pub mod utils;
 pub mod webp_thumb;
 pub mod watcher;

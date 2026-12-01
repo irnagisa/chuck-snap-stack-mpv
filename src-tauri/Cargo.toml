@@ -51,3 +51,7 @@ tauri-plugin-wdio-webdriver = "1"
 ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "ndarray", "api-21"] }
 ndarray = "0.17"
 webp = { version = "0.3.1", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+# 再生中に変換の ffmpeg を止める・動かす (SIGSTOP / SIGCONT)
+libc = "0.2"
