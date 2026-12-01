@@ -230,19 +230,60 @@ export const useTagStore = create<TagState & TagActions>((set, get) => ({
     await get().fetchCategories();
   },
 
+  // 先に画面へ出してから DB に書く (重い処理の最中でも押した手応えがすぐ返るように)。
+  // 書き込みに失敗したら元に戻して例外を投げ直す。
   addTagToVideo: async (videoId, tagId) => {
-    await invoke('db_add_tag_to_video', { videoId, tagId });
-    await get().fetchVideoTags(videoId);
+    const tag = get().tags.find((t) => t.id === tagId);
+    if (!tag) {
+      await invoke('db_add_tag_to_video', { videoId, tagId });
+      await get().fetchVideoTags(videoId);
+      return;
+    }
+    set((state) => {
+      const current = state.videoTags[videoId] ?? [];
+      if (current.some((t) => t.id === tagId)) return state;
+      // DB と同じく名前順に並べる
+      const next = [...current];
+      const idx = next.findIndex((t) => t.name.localeCompare(tag.name) > 0);
+      if (idx === -1) next.push(tag); else next.splice(idx, 0, tag);
+      return { videoTags: { ...state.videoTags, [videoId]: next } };
+    });
+    try {
+      await invoke('db_add_tag_to_video', { videoId, tagId });
+    } catch (e) {
+      set((state) => ({
+        videoTags: {
+          ...state.videoTags,
+          [videoId]: (state.videoTags[videoId] ?? []).filter((t) => t.id !== tagId),
+        },
+      }));
+      throw e;
+    }
   },
 
   removeTagFromVideo: async (videoId, tagId) => {
-    await invoke('db_remove_tag_from_video', { videoId, tagId });
+    const removed = (get().videoTags[videoId] ?? []).find((t) => t.id === tagId);
     set((state) => ({
       videoTags: {
         ...state.videoTags,
         [videoId]: (state.videoTags[videoId] ?? []).filter((t) => t.id !== tagId),
       },
     }));
+    try {
+      await invoke('db_remove_tag_from_video', { videoId, tagId });
+    } catch (e) {
+      if (removed) {
+        set((state) => {
+          const current = state.videoTags[videoId] ?? [];
+          if (current.some((t) => t.id === tagId)) return state;
+          const next = [...current];
+          const idx = next.findIndex((t) => t.name.localeCompare(removed.name) > 0);
+          if (idx === -1) next.push(removed); else next.splice(idx, 0, removed);
+          return { videoTags: { ...state.videoTags, [videoId]: next } };
+        });
+      }
+      throw e;
+    }
   },
 
   setVideoCategory: async (videoId, categoryId) => {

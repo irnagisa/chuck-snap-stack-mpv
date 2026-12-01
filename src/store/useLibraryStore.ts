@@ -133,6 +133,8 @@ interface LibraryActions {
   resumeThumbnails: () => void;
   updateProgress: (videoId: number, progress: number) => Promise<void>;
   updateVideo: (videoId: number, updates: Partial<Pick<Video, 'title' | 'rating' | 'path' | 'media_type' | 'source_url' | 'created_at'>>) => Promise<void>;
+  /** 表示中の一覧の 1 件だけを書き換える (DB には書かない。一覧全体を読み直さずに済ませるため) */
+  patchVideo: (videoId: number, updates: Partial<Video>) => void;
   deleteVideo: (videoId: number) => Promise<void>;
   removeVideo: (videoId: number) => Promise<void>;
   removeMultiple: (videoIds: number[]) => Promise<void>;
@@ -607,6 +609,13 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
     set((state) => ({
       videos: state.videos.map((v) => v.id === videoId ? { ...v, ...updates } : v),
     }));
+  },
+
+  patchVideo: (videoId, updates) => {
+    set((state) => {
+      if (!state.videos.some((v) => v.id === videoId)) return state;
+      return { videos: state.videos.map((v) => (v.id === videoId ? { ...v, ...updates } : v)) };
+    });
   },
 
   deleteVideo: async (videoId: number) => {

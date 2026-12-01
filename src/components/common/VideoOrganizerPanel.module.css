@@ -109,6 +109,10 @@
     &:hover {
       border-color: var(--color-border-strong);
     }
+    /* カテゴリを DB に書いている途中 (画面には先に出している) */
+    &[data-pending] .triggerText {
+      opacity: 0.55;
+    }
     &[data-focused] {
       border-color: var(--color-accent-line);
       box-shadow: 0 0 0 3px var(--color-accent-soft);

@@ -55,6 +55,9 @@ $D/driver.sh restore      # 終わったら通常の識別子でビルドし直�
 - **`pnpm tauri dev` が作るバイナリは画面を同梱していない** (Vite の開発サーバーから読む)。dev を止めた後にそのバイナリを使うと画面が出ない。`tauri build --debug --no-bundle` で作り直す
 - **`$` / `$$` / `click` は 1 回ごとに約 5 秒待たされる。** `@wdio/tauri-service` がコマンドの前に毎回ウィンドウのフォーカスを確かめ、`window.__TAURI__` が無い (withGlobalTauri off) ため 5 秒のタイムアウトまで待つ (`Tauri core.invoke not available after 5s timeout` の警告が出る。driver はこの行を消している)。`execute` と `action` は待たないので、トースト (3 秒で消える) のような急ぐ操作は `waitRect` + `clickAt` で行う。mocha のタイムアウトは `wdio.run.conf.ts` で 15 分にしてある
 - 要素を見つけた直後でも、モーダルの中身が読み込み直されると要素が作り直されて `element wasn't found` になる。押す直前に `$()` で取り直す
+- **ウィンドウが OS の前面にならないことがある** (`document.hasFocus()` が false)。そのときは入力欄を `clickAt` で押してもフォーカスが入らない。確かめたい操作でなければ `execute` で `.focus()` する。同じ理由で blur に頼る不具合 (フォーカスが外れて閉じる等) はここでは再現しない
+- ミニプレイヤーの大きさ (小 / 中) は前回の値が残る。中サイズのボタンは出ているときだけ押す (`specs/organizer-mini-player.spec.ts`)
+- カードを `clickAt` で 2 回押してもダブルクリック (再生) にならないことがある。再生はカードを `.focus()` して Shift+Enter
 - WebdriverIO の `*=テキスト` セレクタは CSS と混ぜられない (`'[data-floating-layer] *=…'` は SyntaxError)。`$('[data-floating-layer]').$('span*=…')` のようにつなぐか、CSS だけにする
 - 本物の DB にテストが触れていないかは `~/Library/Application Support/com.irnagisa.chuck-snap-stack/videos.db` の件数と更新日時で確かめられる
 
