@@ -473,7 +473,8 @@ function App() {
         onClearSelection={() => setSelectedVideoIds(new Set())}
       />
 
-      <ToastContainer />
+      {/* ミニプレイヤーは狭いので toast を出さない (ストアには残るので、消えずに残る toast は元に戻すと出る) */}
+      {!isMiniPlayer && <ToastContainer />}
 
       <ConfirmDialog
         open={pendingImport !== null}
