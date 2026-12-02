@@ -14,8 +14,12 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** 集計が済むまでの値の代わり */
+const PENDING = "—";
+
 interface Props {
-  trash: TrashUsage;
+  /** null = まだ集計していない (枠だけ出しておく) */
+  trash: TrashUsage | null;
   disabled: boolean;
   onBusyChange: (busy: boolean) => void;
   /** 退避フォルダを空にした後 (集計を取り直す) */
@@ -27,14 +31,16 @@ export function StorageTrashPanel({ trash, disabled, onBusyChange, onEmptied }: 
   const { t } = useTranslation();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [emptying, setEmptying] = useState(false);
-  const quarantineCount = trash.quarantine.reduce((s, q) => s + q.fileCount, 0);
+  const quarantine = trash?.quarantine ?? [];
+  const quarantineCount = quarantine.reduce((s, q) => s + q.fileCount, 0);
+  const quarantineBytes = trash?.quarantineBytes ?? 0;
 
   const handleEmpty = async () => {
     setEmptying(true);
     onBusyChange(true);
     try {
       const r = await invoke<QuarantineCleanupResult>("empty_quarantine", {
-        dirs: trash.quarantine.map((q) => q.path),
+        dirs: quarantine.map((q) => q.path),
       });
       toast.success(t("storage.trashEmptyDone", { size: formatFileSize(r.freedBytes) }));
       await onEmptied();
@@ -59,15 +65,17 @@ export function StorageTrashPanel({ trash, disabled, onBusyChange, onEmptied }: 
           <dl className={styles.thumbStats}>
             <div>
               <dt>{t("storage.trashOs")}</dt>
-              <dd>{trash.osTrashBytes != null ? formatFileSize(trash.osTrashBytes) : t("storage.trashOsUnknown")}</dd>
+              <dd>
+                {!trash ? PENDING : trash.osTrashBytes != null ? formatFileSize(trash.osTrashBytes) : t("storage.trashOsUnknown")}
+              </dd>
             </div>
             <div>
               <dt>{t("storage.trashQuarantine")}</dt>
-              <dd>{t("storage.thumbsStat", { count: quarantineCount, size: formatFileSize(trash.quarantineBytes) })}</dd>
+              <dd>{trash ? t("storage.thumbsStat", { count: quarantineCount, size: formatFileSize(quarantineBytes) }) : PENDING}</dd>
             </div>
           </dl>
           <p className={modal.note}>
-            {trash.osTrashBytes == null ? t("storage.trashOsUnknownHint") : t("storage.trashOsHint")}
+            {trash && trash.osTrashBytes == null ? t("storage.trashOsUnknownHint") : t("storage.trashOsHint")}
           </p>
         </div>
         <Button
@@ -75,14 +83,14 @@ export function StorageTrashPanel({ trash, disabled, onBusyChange, onEmptied }: 
           size="sm"
           disabled={quarantineCount === 0 || disabled || emptying}
           onClick={() => setConfirmOpen(true)}
-          title={quarantineCount === 0 ? t("storage.trashQuarantineEmpty") : undefined}
+          title={trash && quarantineCount === 0 ? t("storage.trashQuarantineEmpty") : undefined}
         >
           {emptying ? <LoaderCircle className={modal.spinner} aria-hidden /> : <Trash2 aria-hidden />}
           {t("storage.trashEmptyQuarantine")}
         </Button>
       </div>
 
-      {trash.quarantine.map((q) => (
+      {quarantine.map((q) => (
         <div key={q.path} className={styles.quarantineRow}>
           <span className={modal.fileText}>
             <span className={modal.filePath}>{q.path}</span>
@@ -100,7 +108,7 @@ export function StorageTrashPanel({ trash, disabled, onBusyChange, onEmptied }: 
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title={t("storage.trashEmptyConfirmTitle")}
-        description={t("storage.trashEmptyConfirmDesc", { count: quarantineCount, size: formatFileSize(trash.quarantineBytes) })}
+        description={t("storage.trashEmptyConfirmDesc", { count: quarantineCount, size: formatFileSize(quarantineBytes) })}
         confirmLabel={t("storage.trashEmptyConfirm")}
         cancelLabel={t("storage.cancel")}
         onConfirm={handleEmpty}

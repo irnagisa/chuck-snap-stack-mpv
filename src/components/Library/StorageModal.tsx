@@ -18,6 +18,7 @@ import { PHASH_CONCURRENCY, computePhash, type VideoForPhash } from "./phashComp
 import { beginForegroundCheck } from "../../lib/foregroundChecks";
 import { runPool } from "../../utils/runPool";
 import { TranscodeBatchDialog, type BatchKind } from "./TranscodeBatchDialog";
+import { OVERVIEW_CACHE_KEY, readStorageCache, writeStorageCache } from "./storageCache";
 import {
   bitrateKbps,
   freedBytes,
@@ -78,6 +79,17 @@ const KIND_DESC: Record<CandidateKind, string> = {
 const SCOPE_ALL = "all";
 const SCOPE_OFFLINE = "offline";
 
+/** 集計が済むまでの値の代わり */
+const PENDING = "—";
+
+/**
+ * 整理候補の前回の一覧 (種類・フォルダごと、アプリを開いている間だけ)。
+ * 切り替えたときに読み込み中の表示で高さが縮まないよう、読み直すまで出しておく
+ */
+const candidatesCache = new Map<string, CleanupCandidates>();
+const dupesCache = new Map<string, DuplicateGroups>();
+const cacheKey = (k: CandidateKind, dir: string) => `${k}\n${dir}`;
+
 const MEDIA_LABEL: Record<string, string> = {
   video: "storage.mediaVideo",
   audio: "storage.mediaAudio",
@@ -128,7 +140,10 @@ export function StorageModal({ onClose }: Props) {
   const discardedPaths = useTranscodeStore((s) => s.discardedPaths);
   const watchDirs = useLibraryStore((s) => s.watchDirs);
 
-  const [overview, setOverview] = useState<StorageOverview | null>(null);
+  // 前回の集計を先に出しておき、集計し直した結果で差し替える (開いた直後の表示のズレを減らす)
+  const [overview, setOverview] = useState<StorageOverview | null>(() => readStorageCache<StorageOverview>(OVERVIEW_CACHE_KEY));
+  /** 出しているのが今回集計した結果。前回の結果のうちは、それを元にした操作 (削除など) をさせない */
+  const [overviewFresh, setOverviewFresh] = useState(false);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [kind, setKind] = useState<CandidateKind>("large");
   /** 種別・拡張子の内訳をどのドライブで出すか */
@@ -140,6 +155,8 @@ export function StorageModal({ onClose }: Props) {
   const [loadedCandidates, setCandidates] = useState<CleanupCandidates | null>(null);
   const [dupes, setDupes] = useState<DuplicateGroups | null>(null);
   const [candidatesLoading, setCandidatesLoading] = useState(true);
+  /** 出している一覧が前回の結果 (読み直している最中)。選べないようにしておく */
+  const [candidatesStale, setCandidatesStale] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [cleaningThumbs, setCleaningThumbs] = useState(false);
   /** ゴミ箱・AI モデル・残りファイルのパネルで削除中 */
@@ -189,8 +206,11 @@ export function StorageModal({ onClose }: Props) {
 
   const loadOverview = useCallback(async () => {
     try {
-      setOverview(await invoke<StorageOverview>("get_storage_overview"));
+      const result = await invoke<StorageOverview>("get_storage_overview");
+      setOverview(result);
+      setOverviewFresh(true);
       setOverviewError(null);
+      writeStorageCache(OVERVIEW_CACHE_KEY, result);
     } catch (e) {
       setOverviewError(errorText(e));
     }
@@ -198,23 +218,28 @@ export function StorageModal({ onClose }: Props) {
 
   const loadCandidates = useCallback(async (k: CandidateKind) => {
     const seq = ++loadSeq.current;
+    const dir = dirRef.current;
     setCandidatesLoading(true);
     try {
       if (k === "duplicates") {
-        const result = await invoke<DuplicateGroups>("get_duplicate_groups", { dir: dirRef.current || null });
+        const result = await invoke<DuplicateGroups>("get_duplicate_groups", { dir: dir || null });
+        dupesCache.set(cacheKey(k, dir), result);
         if (seq === loadSeq.current) setDupes(result);
       } else {
         const result = await invoke<CleanupCandidates>("get_cleanup_candidates", {
           kind: k,
           limit: CANDIDATE_LIMIT,
-          dir: dirRef.current || null,
+          dir: dir || null,
         });
+        candidatesCache.set(cacheKey(k, dir), result);
         if (seq === loadSeq.current) setCandidates(result);
       }
+      if (seq === loadSeq.current) setCandidatesStale(false);
     } catch (e) {
       if (seq === loadSeq.current) {
         setCandidates(null);
         setDupes(null);
+        setCandidatesStale(false);
       }
       toast.error(t("storage.candidatesError", { error: errorText(e) }));
     } finally {
@@ -227,9 +252,12 @@ export function StorageModal({ onClose }: Props) {
   }, [loadOverview]);
 
   useEffect(() => {
-    // 前の種類の一覧・基準日数を出したままにしない
-    setCandidates(null);
-    setDupes(null);
+    // 前の種類の一覧・基準日数を出したままにしない (同じ種類・フォルダの前回の一覧があれば、読み直すまで出しておく)
+    const cachedList = kind === "duplicates" ? undefined : candidatesCache.get(cacheKey(kind, activeDir));
+    const cachedDupes = kind === "duplicates" ? dupesCache.get(cacheKey(kind, activeDir)) : undefined;
+    setCandidates(cachedList ?? null);
+    setDupes(cachedDupes ?? null);
+    setCandidatesStale(!!(cachedList || cachedDupes));
     setSelected(new Set());
     loadCandidates(kind);
   }, [kind, activeDir, loadCandidates]);
@@ -470,6 +498,8 @@ export function StorageModal({ onClose }: Props) {
   const allChecked = items.length > 0 && selectedItems.length === items.length;
   const headChecked = allChecked ? true : selectedItems.length > 0 ? "indeterminate" : false;
   const busy = trashing || !!phashProgress || !!silenceProgress;
+  /** 一覧の選択・確認の操作をさせない (前回の一覧を出している間も) */
+  const listDisabled = busy || candidatesStale;
 
   const toggle = (id: number, on: boolean) => {
     setSelected((prev) => {
@@ -511,34 +541,44 @@ export function StorageModal({ onClose }: Props) {
   // ── 描画 ────────────────────────────────────────────────────────────────
 
   const renderOverview = () => {
-    if (overviewError) return <div className={modal.status}>{t("storage.error", { error: overviewError })}</div>;
-    if (!overview) {
-      return (
-        <div className={modal.status}>
-          <LoaderCircle className={modal.spinner} aria-hidden />
-          {t("storage.loading")}
-        </div>
-      );
-    }
-    const { library } = overview;
+    // 一度も集計できていなければ、読み込み中の代わりにエラーを出す
+    if (overviewError && !overview) return <div className={modal.status}>{t("storage.error", { error: overviewError })}</div>;
+    const library = overview?.library;
+    const thumbnails = overview?.thumbnails;
+    // 集計が済むまでも枠と見出しは出しておき、値だけ — にする (済んだときに下の項目がずれないように)
     const tiles = [
-      { label: t("storage.summaryLibrary"), value: formatFileSize(library.bytes), sub: t("storage.itemsCount", { count: library.count }) },
-      { label: t("storage.summaryThumbnails"), value: formatFileSize(overview.thumbnails.bytes), sub: t("storage.itemsCount", { count: overview.thumbnails.fileCount }) },
-      { label: t("storage.summaryDatabase"), value: formatFileSize(overview.databaseBytes) },
-      { label: t("storage.summaryAiModel"), value: formatFileSize(overview.aiModelBytes) },
+      {
+        label: t("storage.summaryLibrary"),
+        value: library ? formatFileSize(library.bytes) : PENDING,
+        sub: library ? t("storage.itemsCount", { count: library.count }) : PENDING,
+      },
+      {
+        label: t("storage.summaryThumbnails"),
+        value: thumbnails ? formatFileSize(thumbnails.bytes) : PENDING,
+        sub: thumbnails ? t("storage.itemsCount", { count: thumbnails.fileCount }) : PENDING,
+      },
+      { label: t("storage.summaryDatabase"), value: overview ? formatFileSize(overview.databaseBytes) : PENDING },
+      { label: t("storage.summaryAiModel"), value: overview ? formatFileSize(overview.aiModelBytes) : PENDING },
     ];
+    const panelDisabled = trashing || panelBusy || !overviewFresh;
     return (
-      <>
+      <div className={styles.overview} data-stale={!overviewFresh || undefined} aria-busy={!overviewFresh}>
         <div className={styles.summary}>
           {tiles.map((tile) => (
             <div key={tile.label} className={styles.tile}>
-              <p className={styles.tileLabel}>{tile.label}</p>
+              <p className={styles.tileLabel}>
+                {tile.label}
+                {!overviewFresh && !overviewError && tile === tiles[0] && (
+                  <LoaderCircle className={`${modal.spinner} ${styles.tileSpinner}`} aria-label={t("storage.loading")} />
+                )}
+              </p>
               <p className={styles.tileValue}>{tile.value}</p>
               {tile.sub && <p className={styles.tileSub}>{tile.sub}</p>}
             </div>
           ))}
         </div>
-        {(library.unknownSizeCount > 0 || library.missingCount > 0) && (
+        {overviewError && <p className={modal.note}>{t("storage.error", { error: overviewError })}</p>}
+        {library && (library.unknownSizeCount > 0 || library.missingCount > 0) && (
           <p className={modal.note}>
             {library.unknownSizeCount > 0 && t("storage.unknownNote", { count: library.unknownSizeCount })}
             {library.unknownSizeCount > 0 && library.missingCount > 0 && " "}
@@ -546,9 +586,9 @@ export function StorageModal({ onClose }: Props) {
           </p>
         )}
 
-        <StorageVolumesPanel volumes={overview.volumes} offline={overview.offline} />
+        {overview && <StorageVolumesPanel volumes={overview.volumes} offline={overview.offline} />}
 
-        {library.count > 0 && (
+        {library && library.count > 0 && (
           <div>
             {scopeOptions.length > 0 && (
               <SegmentedControl
@@ -581,20 +621,28 @@ export function StorageModal({ onClose }: Props) {
               <dl className={styles.thumbStats}>
                 <div>
                   <dt>{t("storage.thumbsOrphans")}</dt>
-                  <dd>{t("storage.thumbsStat", { count: overview.thumbnails.orphanCount, size: formatFileSize(overview.thumbnails.orphanBytes) })}</dd>
+                  <dd>
+                    {thumbnails
+                      ? t("storage.thumbsStat", { count: thumbnails.orphanCount, size: formatFileSize(thumbnails.orphanBytes) })
+                      : PENDING}
+                  </dd>
                 </div>
                 <div>
                   <dt>{t("storage.thumbsOversized")}</dt>
-                  <dd>{t("storage.thumbsStat", { count: overview.thumbnails.oversizedCount, size: formatFileSize(overview.thumbnails.oversizedBytes) })}</dd>
+                  <dd>
+                    {thumbnails
+                      ? t("storage.thumbsStat", { count: thumbnails.oversizedCount, size: formatFileSize(thumbnails.oversizedBytes) })
+                      : PENDING}
+                  </dd>
                 </div>
               </dl>
             </div>
             <Button
               variant="soft"
               size="sm"
-              disabled={!hasThumbWork || cleaningThumbs}
+              disabled={!hasThumbWork || cleaningThumbs || !overviewFresh}
               onClick={handleCleanupThumbs}
-              title={hasThumbWork ? undefined : t("storage.thumbsNothing")}
+              title={thumbnails && !hasThumbWork ? t("storage.thumbsNothing") : undefined}
             >
               {cleaningThumbs ? <LoaderCircle className={modal.spinner} aria-hidden /> : <Sparkles aria-hidden />}
               {t("storage.thumbsCleanup")}
@@ -603,29 +651,29 @@ export function StorageModal({ onClose }: Props) {
         </section>
 
         <StorageTrashPanel
-          trash={overview.trash}
-          disabled={trashing || panelBusy}
+          trash={overview?.trash ?? null}
+          disabled={panelDisabled}
           onBusyChange={setPanelBusy}
           onEmptied={loadOverview}
         />
 
         <StorageLeftoversPanel
-          refreshKey={overview}
-          disabled={trashing || panelBusy}
+          refreshKey={overviewFresh ? overview : null}
+          disabled={panelDisabled}
           onBusyChange={setPanelBusy}
           onDeleted={loadOverview}
         />
 
-        {overview.aiModels.length > 0 && (
+        {overview && overview.aiModels.length > 0 && (
           <StorageAiModelsPanel
             models={overview.aiModels}
             aiEnabled={overview.aiEnabled}
-            disabled={trashing || panelBusy}
+            disabled={panelDisabled}
             onBusyChange={setPanelBusy}
             onRemoved={loadOverview}
           />
         )}
-      </>
+      </div>
     );
   };
 
@@ -753,7 +801,7 @@ export function StorageModal({ onClose }: Props) {
       {renderProbeCheck()}
       <div className={modal.panel}>
         <label className={modal.panelHead}>
-          <Checkbox checked={headChecked} onCheckedChange={toggleAll} disabled={busy} />
+          <Checkbox checked={headChecked} onCheckedChange={toggleAll} disabled={listDisabled} />
           <span>{t("storage.selectAll")}</span>
           {candidates.totalCount > items.length && (
             <span className={styles.headNote}>
@@ -767,7 +815,7 @@ export function StorageModal({ onClose }: Props) {
             item={item}
             checked={selected.has(item.id)}
             onToggle={toggle}
-            disabled={busy}
+            disabled={listDisabled}
             extraMeta={kind === "silentAudio" ? silentMeta(item) : kind === "highBitrate" ? savingMeta(item) : null}
           />
         ))}
@@ -797,7 +845,7 @@ export function StorageModal({ onClose }: Props) {
         onClearSelection={() => setSelected(new Set())}
         onComputePhash={handleComputePhash}
         phashProgress={phashProgress}
-        disabled={busy}
+        disabled={listDisabled}
       />
     );
   };

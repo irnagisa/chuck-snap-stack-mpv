@@ -13,6 +13,25 @@
     font-weight: var(--weight-semibold);
   }
 
+  /* 容量の内訳 (サマリー〜各パネル)。前回の集計を出している間は値を薄くする */
+  .overview {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-6);
+
+    & .tileValue,
+    & .tileSub,
+    & .thumbStats dd,
+    & .volumeTotal,
+    & .volumeLegend,
+    & .barValue {
+      transition: color var(--duration-normal) ease;
+    }
+    &[data-stale] :is(.tileValue, .thumbStats dd, .volumeTotal, .barValue) {
+      color: var(--color-fg-subtle);
+    }
+  }
+
   /* ---- サマリーのタイル ---- */
   .summary {
     display: grid;
@@ -28,6 +47,13 @@
     margin: 0;
     color: var(--color-fg-muted);
     font-size: var(--text-xs);
+  }
+  /* 集計し直している間の印。行の高さを変えないよう文字の高さに収める */
+  .tileSpinner {
+    width: 0.75rem;
+    height: 0.75rem;
+    margin-inline-start: var(--space-1-5);
+    vertical-align: -0.125em;
   }
   .tileValue {
     margin: var(--space-1) 0 0;

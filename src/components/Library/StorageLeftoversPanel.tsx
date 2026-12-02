@@ -6,6 +6,7 @@ import { FolderOpen, LoaderCircle, Trash2 } from "lucide-react";
 import { toast } from "../../store/useToastStore";
 import { formatFileSize } from "../../utils/time";
 import { Button, ConfirmDialog } from "../ui";
+import { LEFTOVERS_CACHE_KEY, readStorageCache, writeStorageCache } from "./storageCache";
 import type { LeftoverCleanupResult, LeftoverFiles, LeftoverKind } from "./storageTypes";
 import modal from "./LibraryModal.module.css";
 import styles from "./StorageModal.module.css";
@@ -32,15 +33,21 @@ interface Props {
 /** 途中で止まったダウンロード・変換の残りファイル。ここで完全に削除できる */
 export function StorageLeftoversPanel({ refreshKey, disabled, onBusyChange, onDeleted }: Props) {
   const { t } = useTranslation();
-  const [data, setData] = useState<LeftoverFiles | null>(null);
+  // 前回の結果を先に出しておき、探し直した結果で差し替える
+  const [data, setData] = useState<LeftoverFiles | null>(() => readStorageCache<LeftoverFiles>(LEFTOVERS_CACHE_KEY));
+  /** 出しているのが前回の結果 (まだ探し直していない)。消すのは探し直してから */
+  const [stale, setStale] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      setData(await invoke<LeftoverFiles>("get_leftover_files"));
+      const result = await invoke<LeftoverFiles>("get_leftover_files");
+      setData(result);
+      setStale(false);
       setError(null);
+      writeStorageCache(LEFTOVERS_CACHE_KEY, result);
     } catch (e) {
       setError(errorText(e));
     }
@@ -94,11 +101,11 @@ export function StorageLeftoversPanel({ refreshKey, disabled, onBusyChange, onDe
         <Button
           variant="danger"
           size="sm"
-          disabled={files.length === 0 || disabled || deleting}
+          disabled={files.length === 0 || disabled || deleting || stale}
           onClick={() => setConfirmOpen(true)}
           title={data && files.length === 0 ? t("storage.leftoverNothing") : undefined}
         >
-          {deleting || (!data && !error) ? <LoaderCircle className={modal.spinner} aria-hidden /> : <Trash2 aria-hidden />}
+          {deleting || (stale && !error) ? <LoaderCircle className={modal.spinner} aria-hidden /> : <Trash2 aria-hidden />}
           {t("storage.leftoverDelete")}
         </Button>
       </div>
