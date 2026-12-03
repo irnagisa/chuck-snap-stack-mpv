@@ -2,8 +2,10 @@
 /**
  * update-onnxruntime.mjs
  *
- * ONNX Runtime 共有ライブラリを microsoft/onnxruntime の GitHub Releases から
+ * ONNX Runtime 共有ライブラリを NuGet の Microsoft.ML.OnnxRuntime パッケージから
  * ダウンロードし、src-tauri/libs/{platform}/ に配置する。
+ * (GitHub の microsoft/onnxruntime は 2026-11 から 404 で、Releases から取れなくなった)
+ * macOS は arm64 と x64 のライブラリを lipo で 1 つ (universal) にまとめる。
  *
  * 使用例:
  *   pnpm update:onnxruntime                    # 現在の OS のみ
@@ -15,7 +17,7 @@
  * ダウンロードしたバイナリは .gitignore 済みのため git にはコミットされない。
  */
 
-import { createWriteStream, existsSync, mkdirSync, readdirSync, rmSync, copyFileSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, rmSync, copyFileSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,30 +55,27 @@ if (!version) {
 // ──────────────────────────────────────────────────────────────────────────────
 const PLATFORMS = {
   macos: {
-    archive: `onnxruntime-osx-universal2-${version}.tgz`,
-    extractedDir: `onnxruntime-osx-universal2-${version}`,
-    libPattern: /libonnxruntime\.\d+\.\d+\.\d+\.dylib$/,
+    // NuGet には universal が無いので、両方を取り出して lipo でまとめる
+    runtimes: ['osx-arm64', 'osx-x64'],
+    libName: 'libonnxruntime.dylib',
     destDir: 'macos',
     destName: 'libonnxruntime.dylib',
-    extractMethod: 'tar',
   },
   windows: {
-    archive: `onnxruntime-win-x64-${version}.zip`,
-    extractedDir: `onnxruntime-win-x64-${version}`,
-    libPattern: /^onnxruntime\.dll$/,
+    runtimes: ['win-x64'],
+    libName: 'onnxruntime.dll',
     destDir: 'windows',
     destName: 'onnxruntime.dll',
-    extractMethod: 'zip',
   },
   linux: {
-    archive: `onnxruntime-linux-x64-${version}.tgz`,
-    extractedDir: `onnxruntime-linux-x64-${version}`,
-    libPattern: /libonnxruntime\.so\.\d+\.\d+\.\d+$/,
+    runtimes: ['linux-x64'],
+    libName: 'libonnxruntime.so',
     destDir: 'linux',
     destName: 'libonnxruntime.so',
-    extractMethod: 'tar',
   },
 };
+
+const NUGET_ID = 'microsoft.ml.onnxruntime';
 
 // ──────────────────────────────────────────────────────────────────────────────
 // ユーティリティ
@@ -151,77 +150,53 @@ function run(cmd, cmdArgs, opts = {}) {
   });
 }
 
-/** ディレクトリを再帰的に探索してパターンに一致するファイルパスを返す */
-function findFile(dir, pattern) {
-  const entries = readdirSync(dir, { withFileTypes: true });
-  for (const entry of entries) {
-    const fullPath = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      const found = findFile(fullPath, pattern);
-      if (found) return found;
-    } else if (entry.isFile() && pattern.test(entry.name)) {
-      return fullPath;
-    }
-  }
-  return null;
-}
-
 // ──────────────────────────────────────────────────────────────────────────────
 // プラットフォーム別インストール
 // ──────────────────────────────────────────────────────────────────────────────
 
-async function updatePlatform(platform) {
-  const cfg = PLATFORMS[platform];
-  const baseUrl = `https://github.com/microsoft/onnxruntime/releases/download/v${version}`;
-  const url = `${baseUrl}/${cfg.archive}`;
+/** NuGet パッケージ (zip) をダウンロードして展開し、展開先を返す */
+async function downloadPackage(tmpDir) {
+  const url = `https://api.nuget.org/v3-flatcontainer/${NUGET_ID}/${version}/${NUGET_ID}.${version}.nupkg`;
+  // Expand-Archive は拡張子が .zip でないと受け付けない
+  const archivePath = join(tmpDir, `${NUGET_ID}.${version}.zip`);
+  await downloadFile(url, archivePath);
 
-  const tmpDir = join(tmpdir(), `ort-update-${randomBytes(4).toString('hex')}`);
-  mkdirSync(tmpDir, { recursive: true });
-
-  try {
-    // 1. ダウンロード
-    const archivePath = join(tmpDir, cfg.archive);
-    await downloadFile(url, archivePath);
-
-    // 2. 展開
-    console.log(`  Extracting ${cfg.archive}...`);
-    if (cfg.extractMethod === 'tar') {
-      await run('tar', ['-xzf', archivePath, '-C', tmpDir]);
-    } else {
-      // Windows zip
-      if (process.platform === 'win32') {
-        await run('powershell', [
-          '-NoProfile',
-          '-Command',
-          `Expand-Archive -LiteralPath '${archivePath}' -DestinationPath '${tmpDir}' -Force`,
-        ]);
-      } else {
-        // macOS / Linux で Windows cross build 向けにダウンロードする場合
-        await run('unzip', ['-q', '-o', archivePath, '-d', tmpDir]);
-      }
-    }
-
-    // 3. ライブラリファイルを探索
-    const extractedDir = join(tmpDir, cfg.extractedDir);
-    if (!existsSync(extractedDir)) {
-      throw new Error(`展開先ディレクトリが見つかりません: ${extractedDir}\n  アーカイブ構造が変わった可能性があります。`);
-    }
-    const libPath = findFile(extractedDir, cfg.libPattern);
-    if (!libPath) {
-      throw new Error(
-        `ライブラリファイルが見つかりません (pattern: ${cfg.libPattern})\n  展開先: ${extractedDir}`
-      );
-    }
-
-    // 4. 配置先へコピー
-    const destDir = join(LIBS_DIR, cfg.destDir);
-    mkdirSync(destDir, { recursive: true });
-    const destPath = join(destDir, cfg.destName);
-    copyFileSync(libPath, destPath);
-    console.log(`  Installed: src-tauri/libs/${cfg.destDir}/${cfg.destName}`);
-  } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
+  console.log('  Extracting...');
+  const extractedDir = join(tmpDir, 'pkg');
+  mkdirSync(extractedDir, { recursive: true });
+  if (process.platform === 'win32') {
+    await run('powershell', [
+      '-NoProfile',
+      '-Command',
+      `Expand-Archive -LiteralPath '${archivePath}' -DestinationPath '${extractedDir}' -Force`,
+    ]);
+  } else {
+    await run('unzip', ['-q', '-o', archivePath, 'runtimes/*', '-d', extractedDir]);
   }
+  return extractedDir;
+}
+
+async function updatePlatform(platform, extractedDir) {
+  const cfg = PLATFORMS[platform];
+  const libs = cfg.runtimes.map((rt) => join(extractedDir, 'runtimes', rt, 'native', cfg.libName));
+  for (const lib of libs) {
+    if (!existsSync(lib)) {
+      throw new Error(`ライブラリファイルが見つかりません: ${lib}\n  パッケージの構造が変わった可能性があります。`);
+    }
+  }
+
+  const destDir = join(LIBS_DIR, cfg.destDir);
+  mkdirSync(destDir, { recursive: true });
+  const destPath = join(destDir, cfg.destName);
+  if (libs.length > 1) {
+    if (process.platform !== 'darwin') {
+      throw new Error('macOS 向けは lipo で arm64 と x64 をまとめるため、macOS で実行してください。');
+    }
+    await run('lipo', ['-create', ...libs, '-output', destPath]);
+  } else {
+    copyFileSync(libs[0], destPath);
+  }
+  console.log(`  Installed: src-tauri/libs/${cfg.destDir}/${cfg.destName}`);
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -236,15 +211,31 @@ console.log(`ONNX Runtime ${version}  (${targets.join(', ')})`);
 console.log('');
 
 let hasError = false;
-for (const platform of targets) {
-  console.log(`[${platform}]`);
+const tmpDir = join(tmpdir(), `ort-update-${randomBytes(4).toString('hex')}`);
+mkdirSync(tmpDir, { recursive: true });
+try {
+  let extractedDir = null;
   try {
-    await updatePlatform(platform);
+    extractedDir = await downloadPackage(tmpDir);
   } catch (err) {
     console.error(`  ERROR: ${err.message}`);
     hasError = true;
   }
   console.log('');
+  if (extractedDir) {
+    for (const platform of targets) {
+      console.log(`[${platform}]`);
+      try {
+        await updatePlatform(platform, extractedDir);
+      } catch (err) {
+        console.error(`  ERROR: ${err.message}`);
+        hasError = true;
+      }
+      console.log('');
+    }
+  }
+} finally {
+  rmSync(tmpDir, { recursive: true, force: true });
 }
 
 if (hasError) {
