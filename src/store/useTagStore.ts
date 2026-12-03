@@ -119,22 +119,22 @@ export const useTagStore = create<TagState & TagActions>((set, get) => ({
   fetchVideoTagsForIds: async (videoIds) => {
     const safeIds = videoIds.filter((id) => Number.isFinite(id));
     if (safeIds.length === 0) return;
-    const rows = await invoke<{ video_id: number; id: number; name: string; color: string; icon: string | null; tag_category_id: number | null; created_at: string }[]>(
+    const rows = await invoke<{ videoId: number; id: number; name: string; color: string; icon: string | null; tagCategoryId: number | null; createdAt: string }[]>(
       'db_fetch_video_tags_for_ids',
       { videoIds: safeIds }
     );
     // Initialize all requested IDs with [] so `id in videoTags` is true even for tagless videos.
-    // This prevents InboxView's useEffect([videos]) from re-fetching them on every render.
+    // This prevents callers' useEffect([videos]) from re-fetching them on every render.
     const fetched: Record<number, Tag[]> = {};
     for (const id of safeIds) fetched[id] = [];
     for (const row of rows) {
-      fetched[row.video_id].push({
+      fetched[row.videoId].push({
         id: row.id,
         name: row.name,
         color: row.color,
         icon: row.icon,
-        tag_category_id: row.tag_category_id,
-        created_at: row.created_at,
+        tag_category_id: row.tagCategoryId,
+        created_at: row.createdAt,
       });
     }
     // Merge into existing state instead of replacing — preserves tags loaded by fetchVideoTags.
@@ -226,22 +226,64 @@ export const useTagStore = create<TagState & TagActions>((set, get) => ({
 
   deleteCategory: async (categoryId) => {
     await invoke('db_delete_category', { categoryId });
+    // そのカテゴリだった動画はカテゴリ未設定になる
     await get().fetchCategories();
   },
 
+  // 先に画面へ出してから DB に書く (重い処理の最中でも押した手応えがすぐ返るように)。
+  // 書き込みに失敗したら元に戻して例外を投げ直す。
   addTagToVideo: async (videoId, tagId) => {
-    await invoke('db_add_tag_to_video', { videoId, tagId });
-    await get().fetchVideoTags(videoId);
+    const tag = get().tags.find((t) => t.id === tagId);
+    if (!tag) {
+      await invoke('db_add_tag_to_video', { videoId, tagId });
+      await get().fetchVideoTags(videoId);
+      return;
+    }
+    set((state) => {
+      const current = state.videoTags[videoId] ?? [];
+      if (current.some((t) => t.id === tagId)) return state;
+      // DB と同じく名前順に並べる
+      const next = [...current];
+      const idx = next.findIndex((t) => t.name.localeCompare(tag.name) > 0);
+      if (idx === -1) next.push(tag); else next.splice(idx, 0, tag);
+      return { videoTags: { ...state.videoTags, [videoId]: next } };
+    });
+    try {
+      await invoke('db_add_tag_to_video', { videoId, tagId });
+    } catch (e) {
+      set((state) => ({
+        videoTags: {
+          ...state.videoTags,
+          [videoId]: (state.videoTags[videoId] ?? []).filter((t) => t.id !== tagId),
+        },
+      }));
+      throw e;
+    }
   },
 
   removeTagFromVideo: async (videoId, tagId) => {
-    await invoke('db_remove_tag_from_video', { videoId, tagId });
+    const removed = (get().videoTags[videoId] ?? []).find((t) => t.id === tagId);
     set((state) => ({
       videoTags: {
         ...state.videoTags,
         [videoId]: (state.videoTags[videoId] ?? []).filter((t) => t.id !== tagId),
       },
     }));
+    try {
+      await invoke('db_remove_tag_from_video', { videoId, tagId });
+    } catch (e) {
+      if (removed) {
+        set((state) => {
+          const current = state.videoTags[videoId] ?? [];
+          if (current.some((t) => t.id === tagId)) return state;
+          const next = [...current];
+          const idx = next.findIndex((t) => t.name.localeCompare(removed.name) > 0);
+          if (idx === -1) next.push(removed); else next.splice(idx, 0, removed);
+          return { videoTags: { ...state.videoTags, [videoId]: next } };
+        });
+      }
+      throw e;
+    }
   },
 
   setVideoCategory: async (videoId, categoryId) => {

@@ -1,11 +1,16 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+
+import { invoke } from '@tauri-apps/api/core';
 import {
+  useTagStore,
   buildCategoryTree,
   flattenCategoryTree,
   getCategoryDescendantIds,
   getCategoryPath,
 } from './useTagStore';
-import type { Category } from '../types';
+import type { Category, Tag } from '../types';
 
 function makeCategory(id: number, name: string, parent_id: number | null = null): Category {
   return { id, name, parent_id, color: '#6366f1', icon: null, created_at: '2024-01-01' };
@@ -174,5 +179,52 @@ describe('getCategoryPath', () => {
   it('returns just the child name when parent is unknown', () => {
     const cats = [makeCategory(2, 'Child', 99)]; // parent 99 missing
     expect(getCategoryPath(2, cats)).toBe('Child');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// addTagToVideo / removeTagFromVideo (先に画面へ出し、失敗したら戻す)
+// ---------------------------------------------------------------------------
+
+function makeTag(id: number, name: string): Tag {
+  return { id, name, color: '#6366f1', icon: null, tag_category_id: null, created_at: '2024-01-01' };
+}
+
+describe('addTagToVideo / removeTagFromVideo', () => {
+  const apple = makeTag(1, 'apple');
+  const banana = makeTag(2, 'banana');
+  const cherry = makeTag(3, 'cherry');
+  const mockInvoke = vi.mocked(invoke);
+
+  beforeEach(() => {
+    mockInvoke.mockReset();
+    useTagStore.setState({ tags: [apple, banana, cherry], videoTags: { 10: [apple, cherry] } });
+  });
+
+  it('shows the tag before the DB write finishes, in name order', async () => {
+    let finish!: () => void;
+    mockInvoke.mockReturnValueOnce(new Promise<void>((r) => { finish = r; }) as never);
+    const done = useTagStore.getState().addTagToVideo(10, 2);
+    expect(useTagStore.getState().videoTags[10].map((t) => t.id)).toEqual([1, 2, 3]);
+    finish();
+    await done;
+    expect(mockInvoke).toHaveBeenCalledWith('db_add_tag_to_video', { videoId: 10, tagId: 2 });
+    expect(useTagStore.getState().videoTags[10].map((t) => t.id)).toEqual([1, 2, 3]);
+  });
+
+  it('undoes the added tag and rethrows when the DB write fails', async () => {
+    mockInvoke.mockRejectedValueOnce(new Error('locked'));
+    await expect(useTagStore.getState().addTagToVideo(10, 2)).rejects.toThrow('locked');
+    expect(useTagStore.getState().videoTags[10].map((t) => t.id)).toEqual([1, 3]);
+  });
+
+  it('removes the tag right away and puts it back when the DB write fails', async () => {
+    let fail!: (e: Error) => void;
+    mockInvoke.mockReturnValueOnce(new Promise<void>((_, rej) => { fail = rej; }) as never);
+    const done = useTagStore.getState().removeTagFromVideo(10, 1);
+    expect(useTagStore.getState().videoTags[10].map((t) => t.id)).toEqual([3]);
+    fail(new Error('locked'));
+    await expect(done).rejects.toThrow('locked');
+    expect(useTagStore.getState().videoTags[10].map((t) => t.id)).toEqual([1, 3]);
   });
 });

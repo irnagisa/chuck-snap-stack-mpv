@@ -2,11 +2,27 @@
 
 use std::sync::{Arc, Mutex};
 
+use serde::Deserialize;
+
+/// 再生中に変換 (ffmpeg) をどうするか。設定 `transcode_during_playback`
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TranscodeDuringPlayback {
+    /// 優先度を下げたまま続ける
+    #[default]
+    Continue,
+    /// 半分の時間だけ動かす (止める・動かすを短い間隔で繰り返す)
+    Throttle,
+    /// 再生しているあいだは止める
+    Pause,
+}
+
 pub struct AppSettings {
     pub mpv_path: String,
     pub ffmpeg_path: String,
     pub ffprobe_path: String,
     pub ytdlp_path: String,
+    pub transcode_during_playback: TranscodeDuringPlayback,
 }
 
 pub type SharedAppSettings = Arc<Mutex<AppSettings>>;
@@ -18,6 +34,7 @@ impl AppSettings {
             ffmpeg_path: "ffmpeg".to_string(),
             ffprobe_path: "ffprobe".to_string(),
             ytdlp_path: String::new(),
+            transcode_during_playback: TranscodeDuringPlayback::default(),
         }))
     }
 }
@@ -56,9 +73,13 @@ pub async fn get_default_mpv_path() -> String {
 }
 
 /// 指定パスがファイルとして存在するか確認する。
+/// ネットワークドライブ等では stat() が長時間ブロックしうるため、
+/// tokio ワーカースレッドを塞がないよう spawn_blocking 経由で実行する。
 #[tauri::command]
 pub async fn path_exists(path: String) -> bool {
-    std::path::Path::new(&path).exists()
+    tokio::task::spawn_blocking(move || std::path::Path::new(&path).exists())
+        .await
+        .unwrap_or(false)
 }
 
 /// 実行ファイルパスを検証する。
@@ -104,6 +125,7 @@ pub async fn update_settings(
     ffmpeg_path: String,
     ffprobe_path: String,
     ytdlp_path: String,
+    transcode_during_playback: TranscodeDuringPlayback,
 ) -> Result<(), String> {
     validate_executable_path(&mpv_path, "mpv")?;
     validate_executable_path(&ffmpeg_path, "ffmpeg")?;
@@ -118,5 +140,6 @@ pub async fn update_settings(
     s.ffmpeg_path = ffmpeg_path;
     s.ffprobe_path = ffprobe_path;
     s.ytdlp_path = ytdlp_path;
+    s.transcode_during_playback = transcode_during_playback;
     Ok(())
 }

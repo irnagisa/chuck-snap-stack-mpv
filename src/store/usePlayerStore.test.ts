@@ -1,7 +1,14 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
-vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
+// ストア生成時に登録されたイベントのハンドラ (mock の呼び出し履歴はテストごとに消えるので別に取っておく)
+const eventHandlers = vi.hoisted(() => new Map<string, (e: { payload: unknown }) => void>());
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn((event: string, handler: (e: { payload: unknown }) => void) => {
+    eventHandlers.set(event, handler);
+    return Promise.resolve(() => {});
+  }),
+}));
 vi.mock('@tauri-apps/api/path', () => ({
   appCacheDir: vi.fn(() => Promise.resolve('/tmp')),
   join: vi.fn((...parts: string[]) => Promise.resolve(parts.join('/'))),
@@ -14,6 +21,7 @@ vi.mock('./useLibraryStore', () => ({
   },
 }));
 
+import { invoke } from '@tauri-apps/api/core';
 import { usePlayerStore } from './usePlayerStore';
 import type { Video } from '../types';
 
@@ -33,7 +41,7 @@ function makeVideo(id: number): Video {
     created_at: '2024-01-01',
     media_type: 'video',
     source_url: null,
-    status: null,
+    status: 'active',
     source_type: null,
   };
 }
@@ -46,6 +54,7 @@ const initialState = {
   isLooping: false,
   isShuffle: false,
   isMiniPlayer: false,
+  miniPlayerSize: 'compact' as const,
   queue: [],
   queueIndex: -1,
   originalQueue: [],
@@ -205,5 +214,103 @@ describe('reorderQueue', () => {
     const state = usePlayerStore.getState();
     expect(state.queue).toEqual([v3, v1, v2]);
     expect(state.queueIndex).toBe(1); // v1 is now at index 1
+  });
+});
+
+describe('miniPlayerSize', () => {
+  beforeEach(() => {
+    vi.mocked(invoke).mockReset();
+    vi.mocked(invoke).mockResolvedValue(undefined);
+  });
+
+  it('enters the mini player with the remembered size', () => {
+    usePlayerStore.setState({ miniPlayerSize: 'medium' });
+
+    usePlayerStore.getState().toggleMiniPlayer();
+
+    expect(usePlayerStore.getState().isMiniPlayer).toBe(true);
+    expect(invoke).toHaveBeenCalledWith('enter_mini_player', { size: 'medium' });
+  });
+
+  it('resizes the window when switching size inside the mini player', () => {
+    usePlayerStore.setState({ isMiniPlayer: true });
+
+    usePlayerStore.getState().setMiniPlayerSize('medium');
+
+    expect(usePlayerStore.getState().miniPlayerSize).toBe('medium');
+    expect(invoke).toHaveBeenCalledWith('set_mini_player_size', { size: 'medium' });
+  });
+
+  it('only remembers the size outside the mini player', () => {
+    usePlayerStore.getState().setMiniPlayerSize('medium');
+
+    expect(usePlayerStore.getState().miniPlayerSize).toBe('medium');
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('rolls back when the resize fails', async () => {
+    vi.mocked(invoke).mockRejectedValueOnce(new Error('boom'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    usePlayerStore.setState({ isMiniPlayer: true });
+
+    usePlayerStore.getState().setMiniPlayerSize('medium');
+    await vi.waitFor(() => expect(usePlayerStore.getState().miniPlayerSize).toBe('compact'));
+  });
+});
+
+describe('pauseResume / seekTo (mpv の返事を待たずに表示を変える)', () => {
+  // ストア生成時に登録された mpv://playback-time のハンドラ
+  function playbackTimeHandler() {
+    return eventHandlers.get('mpv://playback-time')!;
+  }
+
+  it('toggles isPaused before invoke resolves', async () => {
+    vi.mocked(invoke).mockReturnValueOnce(new Promise(() => {}));
+    void usePlayerStore.getState().pauseResume();
+    expect(usePlayerStore.getState().isPaused).toBe(true);
+  });
+
+  it('rolls back isPaused when invoke fails', async () => {
+    vi.mocked(invoke).mockRejectedValueOnce(new Error('no mpv'));
+    await usePlayerStore.getState().pauseResume();
+    expect(usePlayerStore.getState().isPaused).toBe(false);
+  });
+
+  it('shows the seek target immediately and ignores stale positions until mpv catches up', async () => {
+    const onTime = playbackTimeHandler();
+    usePlayerStore.setState({ playbackTime: 10 });
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
+    await usePlayerStore.getState().seekTo(60);
+    expect(usePlayerStore.getState().playbackTime).toBe(60);
+
+    onTime({ payload: 10.2 }); // シーク前の位置 (遅れて届いた)
+    expect(usePlayerStore.getState().playbackTime).toBe(60);
+
+    onTime({ payload: 60.1 }); // mpv が追いついた
+    expect(usePlayerStore.getState().playbackTime).toBe(60.1);
+
+    onTime({ payload: 61 });
+    expect(usePlayerStore.getState().playbackTime).toBe(61);
+  });
+
+  it('accepts mpv positions again after the timeout', async () => {
+    const onTime = playbackTimeHandler();
+    vi.useFakeTimers();
+    try {
+      vi.mocked(invoke).mockResolvedValueOnce(undefined);
+      await usePlayerStore.getState().seekTo(60);
+      vi.advanceTimersByTime(2500);
+      onTime({ payload: 12 }); // シーク先が範囲外だった等で mpv が別の位置にいる
+      expect(usePlayerStore.getState().playbackTime).toBe(12);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rolls back the position when seek fails', async () => {
+    usePlayerStore.setState({ playbackTime: 10 });
+    vi.mocked(invoke).mockRejectedValueOnce(new Error('no mpv'));
+    await usePlayerStore.getState().seekTo(60);
+    expect(usePlayerStore.getState().playbackTime).toBe(10);
   });
 });

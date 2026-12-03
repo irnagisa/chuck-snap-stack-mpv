@@ -1,15 +1,18 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import type { Video, Playlist } from '../types';
+import { useLibraryStore } from './useLibraryStore';
 
-type BulkModal = 'delete' | 'tag' | 'category' | 'rename' | 'rating' | null;
+type BulkModal = 'delete' | 'tag' | 'category' | 'rename' | 'rating' | 'moveDir' | 'group' | null;
 
 interface ModalStore {
   showSettings: boolean;
   showDownload: boolean;
   showDuplicates: boolean;
+  showGroupSuggestions: boolean;
   showMissingFiles: boolean;
   showStats: boolean;
+  showStorage: boolean;
   showQueuePanel: boolean;
   showExport: boolean;
   showSmartPlaylist: boolean;
@@ -26,10 +29,14 @@ interface ModalStore {
   closeDownload: () => void;
   openDuplicates: () => void;
   closeDuplicates: () => void;
+  openGroupSuggestions: () => void;
+  closeGroupSuggestions: () => void;
   openMissingFiles: () => void;
   closeMissingFiles: () => void;
   openStats: () => void;
   closeStats: () => void;
+  openStorage: () => void;
+  closeStorage: () => void;
   toggleQueuePanel: () => void;
   closeQueuePanel: () => void;
   openExport: () => void;
@@ -53,8 +60,10 @@ export const useModalStore = create<ModalStore>((set) => ({
   showSettings: false,
   showDownload: false,
   showDuplicates: false,
+  showGroupSuggestions: false,
   showMissingFiles: false,
   showStats: false,
+  showStorage: false,
   showQueuePanel: false,
   showExport: false,
   showSmartPlaylist: false,
@@ -71,10 +80,14 @@ export const useModalStore = create<ModalStore>((set) => ({
   closeDownload: () => set({ showDownload: false }),
   openDuplicates: () => set({ showDuplicates: true }),
   closeDuplicates: () => set({ showDuplicates: false }),
+  openGroupSuggestions: () => set({ showGroupSuggestions: true }),
+  closeGroupSuggestions: () => set({ showGroupSuggestions: false }),
   openMissingFiles: () => set({ showMissingFiles: true }),
   closeMissingFiles: () => set({ showMissingFiles: false }),
   openStats: () => set({ showStats: true }),
   closeStats: () => set({ showStats: false }),
+  openStorage: () => set({ showStorage: true }),
+  closeStorage: () => set({ showStorage: false }),
   toggleQueuePanel: () => set((s) => ({ showQueuePanel: !s.showQueuePanel })),
   closeQueuePanel: () => set({ showQueuePanel: false }),
   openExport: () => set({ showExport: true }),
@@ -83,6 +96,8 @@ export const useModalStore = create<ModalStore>((set) => ({
   closeSmartPlaylist: () => set({ showSmartPlaylist: false }),
   openDetailVideo: (video) => {
     set({ detailVideo: video });
+    // 開いたら新着から外す (DB は db_update_last_viewed が外す)
+    useLibraryStore.getState().markSeen(video.id);
     invoke('db_update_last_viewed', { videoId: video.id }).catch((e: unknown) => {
       console.error('[useModalStore] db_update_last_viewed error:', e);
     });
@@ -100,8 +115,10 @@ export const useModalStore = create<ModalStore>((set) => ({
     showSettings: false,
     showDownload: false,
     showDuplicates: false,
+    showGroupSuggestions: false,
     showMissingFiles: false,
     showStats: false,
+    showStorage: false,
     showQueuePanel: false,
     showExport: false,
     showSmartPlaylist: false,

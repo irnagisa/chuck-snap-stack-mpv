@@ -22,6 +22,17 @@ impl YtdlpState {
             child: Mutex::new(None),
         }
     }
+
+    /// yt-dlp を実行中か (ロックが壊れていれば実行中とみなす)
+    pub(crate) fn is_running(&self) -> bool {
+        self.child.lock().map(|c| c.is_some()).unwrap_or(true)
+    }
+}
+
+impl Default for YtdlpState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -247,7 +258,7 @@ pub async fn download_with_ytdlp(
     if let Err(e) = app.notification()
         .builder()
         .title("ダウンロード完了")
-        .body(&format!("{file_name} をダウンロードしました"))
+        .body(format!("{file_name} をダウンロードしました"))
         .show()
     {
         log::warn!("[notification] yt-dlp ダウンロード通知の送信に失敗しました: {e}");

@@ -133,7 +133,7 @@ describe('fetchVideos', () => {
     const video = { id: 1, path: '/a.mp4', title: 'A', duration: 60, thumbnail: null,
       watched_at: null, progress: 0, rating: 0, category_id: null, has_audio: null,
       watch_count: 0, created_at: '2024-01-01', media_type: 'video', source_url: null,
-      status: null, source_type: null };
+      status: 'active' as const, source_type: null };
     mockInvoke.mockResolvedValueOnce({ videos: [video], totalCount: 1, videoTags: [] });
 
     await useLibraryStore.getState().fetchVideos();
@@ -312,6 +312,15 @@ describe('setMediaType', () => {
   });
 });
 
+describe('setAv1Filter', () => {
+  it('updates filterAv1 and resets page', async () => {
+    useLibraryStore.setState({ currentPage: 3 });
+    await useLibraryStore.getState().setAv1Filter('only');
+    expect(useLibraryStore.getState().filterAv1).toBe('only');
+    expect(useLibraryStore.getState().currentPage).toBe(1);
+  });
+});
+
 // ── CRUD 操作 ──────────────────────────────────────────────────────────────────
 
 describe('updateProgress', () => {
@@ -319,7 +328,7 @@ describe('updateProgress', () => {
     const video = { id: 1, path: '/a.mp4', title: 'A', duration: 60, thumbnail: null,
       watched_at: null, progress: 0, rating: 0, category_id: null, has_audio: null,
       watch_count: 0, created_at: '2024-01-01', media_type: 'video' as const, source_url: null,
-      status: null, source_type: null };
+      status: 'active' as const, source_type: null };
     useLibraryStore.setState({ videos: [video] });
     mockInvoke.mockResolvedValueOnce(undefined); // db_update_progress
 
@@ -335,7 +344,7 @@ describe('incrementWatchCount', () => {
     const video = { id: 1, path: '/a.mp4', title: 'A', duration: 60, thumbnail: null,
       watched_at: null, progress: 0, rating: 0, category_id: null, has_audio: null,
       watch_count: 2, created_at: '2024-01-01', media_type: 'video' as const, source_url: null,
-      status: null, source_type: null };
+      status: 'active' as const, source_type: null };
     useLibraryStore.setState({ videos: [video] });
     mockInvoke.mockResolvedValueOnce(undefined);
 
@@ -351,7 +360,7 @@ describe('updateVideo', () => {
     const video = { id: 1, path: '/a.mp4', title: 'Old', duration: 60, thumbnail: null,
       watched_at: null, progress: 0, rating: 0, category_id: null, has_audio: null,
       watch_count: 0, created_at: '2024-01-01', media_type: 'video' as const, source_url: null,
-      status: null, source_type: null };
+      status: 'active' as const, source_type: null };
     useLibraryStore.setState({ videos: [video] });
     mockInvoke.mockResolvedValueOnce(undefined);
 
@@ -483,5 +492,47 @@ describe('updateVideoPath', () => {
     await useLibraryStore.getState().updateVideoPath('/old.mp4', '/new.mp4');
 
     expect(mockInvoke).toHaveBeenCalledWith('db_update_video_path', { oldPath: '/old.mp4', newPath: '/new.mp4' });
+  });
+});
+
+// ── 新着 ─────────────────────────────────────────────────────────────────────
+
+describe('new items', () => {
+  const video = (id: number, status: 'inbox' | 'active' | 'missing') => ({
+    id, path: `/${id}.mp4`, title: null, duration: null, thumbnail: null,
+    watched_at: null, progress: 0, rating: 0, category_id: null, has_audio: null,
+    watch_count: 0, created_at: '2024-01-01', media_type: 'video' as const, source_url: null,
+    status, source_type: null,
+  });
+
+  it('setNewOnly passes filterNewOnly and resets the page', async () => {
+    useLibraryStore.setState({ currentPage: 3 });
+
+    await useLibraryStore.getState().setNewOnly(true);
+
+    expect(useLibraryStore.getState().currentPage).toBe(1);
+    expect(mockInvoke).toHaveBeenCalledWith('db_fetch_videos', expect.objectContaining({
+      filter: expect.objectContaining({ filterNewOnly: true }),
+    }));
+  });
+
+  it('markSeen clears the new flag of only that video and keeps it in the list', () => {
+    useLibraryStore.setState({ videos: [video(1, 'inbox'), video(2, 'inbox'), video(3, 'missing')] });
+
+    useLibraryStore.getState().markSeen(1);
+    useLibraryStore.getState().markSeen(3);
+
+    expect(useLibraryStore.getState().videos.map((v) => v.status)).toEqual(['active', 'inbox', 'missing']);
+  });
+
+  it('incrementWatchCount also clears the new flag', async () => {
+    useLibraryStore.setState({ videos: [video(1, 'inbox')] });
+    mockInvoke.mockResolvedValueOnce(undefined);
+
+    await useLibraryStore.getState().incrementWatchCount(1);
+
+    const v = useLibraryStore.getState().videos[0];
+    expect(v.status).toBe('active');
+    expect(v.watch_count).toBe(1);
   });
 });

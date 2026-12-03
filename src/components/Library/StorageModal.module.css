@@ -1,0 +1,367 @@
+/* ストレージ整理モーダル (一覧の行・パネル・状態表示は LibraryModal.module.css を使う) */
+@layer ui {
+  .root {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-6);
+  }
+
+  .heading {
+    margin: 0 0 var(--space-3);
+    color: var(--color-fg);
+    font-size: var(--text-sm);
+    font-weight: var(--weight-semibold);
+  }
+
+  /* 容量の内訳 (サマリー〜各パネル)。前回の集計を出している間は値を薄くする */
+  .overview {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-6);
+
+    & .tileValue,
+    & .tileSub,
+    & .thumbStats dd,
+    & .volumeTotal,
+    & .volumeLegend,
+    & .barValue {
+      transition: color var(--duration-normal) ease;
+    }
+    &[data-stale] :is(.tileValue, .thumbStats dd, .volumeTotal, .barValue) {
+      color: var(--color-fg-subtle);
+    }
+  }
+
+  /* ---- サマリーのタイル ---- */
+  .summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+    gap: var(--space-3);
+  }
+  .tile {
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-xl);
+    background: var(--color-bg-hover);
+  }
+  .tileLabel {
+    margin: 0;
+    color: var(--color-fg-muted);
+    font-size: var(--text-xs);
+  }
+  /* 集計し直している間の印。行の高さを変えないよう文字の高さに収める */
+  .tileSpinner {
+    width: 0.75rem;
+    height: 0.75rem;
+    margin-inline-start: var(--space-1-5);
+    vertical-align: -0.125em;
+  }
+  .tileValue {
+    margin: var(--space-1) 0 0;
+    color: var(--color-fg);
+    font-size: var(--text-lg);
+    font-weight: var(--weight-bold);
+    font-variant-numeric: tabular-nums;
+  }
+  .tileSub {
+    margin: 0;
+    color: var(--color-fg-subtle);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cols2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+    gap: var(--space-6);
+  }
+
+  /* ---- 容量の横棒グラフ ---- */
+  .bars {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1-5);
+  }
+  .barRow {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-xs);
+  }
+  .barLabel {
+    flex-shrink: 0;
+    width: 6rem;
+    overflow: hidden;
+    color: var(--color-fg-muted);
+    text-align: right;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .barTrack {
+    flex: 1;
+    height: 0.625rem;
+    border-radius: var(--radius-full);
+    background: var(--color-bg-active);
+    overflow: hidden;
+  }
+  .barFill {
+    height: 100%;
+    border-radius: inherit;
+    background: var(--color-accent-line);
+  }
+  .barValue {
+    flex-shrink: 0;
+    width: 4.5rem;
+    color: var(--color-fg);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  /* ---- ドライブ別 ---- */
+  .volumes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+  .volume {
+    font-size: var(--text-xs);
+  }
+  .volumeHead {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-2);
+    margin-bottom: var(--space-1);
+  }
+  .volumeName {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1-5);
+    min-width: 0;
+    color: var(--color-fg);
+    font-weight: var(--weight-semibold);
+
+    & > svg {
+      flex-shrink: 0;
+      width: 0.875rem;
+      height: 0.875rem;
+      color: var(--color-fg-muted);
+    }
+    & > span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+  .volumeTotal {
+    flex-shrink: 0;
+    color: var(--color-fg-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .volumeTrack {
+    display: flex;
+    height: 0.625rem;
+    overflow: hidden;
+    border-radius: var(--radius-full);
+    background: var(--color-bg-active);
+  }
+  /* 区切りが分かるよう、隣との間を少し空ける */
+  .volumeSegment {
+    height: 100%;
+    box-shadow: 1px 0 0 var(--color-bg-raised);
+  }
+  .volumeSegment,
+  .volumeSwatch {
+    background: var(--color-fg-subtle);
+
+    &[data-kind="library"] {
+      background: var(--color-accent);
+    }
+    &[data-kind="appData"] {
+      background: var(--color-warning);
+    }
+    &[data-kind="free"] {
+      background: var(--color-bg-active);
+    }
+  }
+  .volumeLegend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-4);
+    margin-top: var(--space-1-5);
+    color: var(--color-fg-muted);
+    font-variant-numeric: tabular-nums;
+
+    & li {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-1-5);
+    }
+  }
+  .volumeSwatch {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: var(--radius-full);
+  }
+  .volumeCount {
+    color: var(--color-fg-subtle);
+  }
+  .volumeOffline {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1-5);
+    margin-top: var(--space-3);
+
+    & > svg {
+      flex-shrink: 0;
+      width: 0.875rem;
+      height: 0.875rem;
+    }
+  }
+  .breakdownScope {
+    margin-bottom: var(--space-3);
+  }
+
+  /* ---- サムネイルの整理 ---- */
+  .thumbsBody {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+  }
+  .thumbsText {
+    flex: 1 1 20rem;
+    min-width: 0;
+
+    & .heading {
+      margin-bottom: var(--space-1);
+    }
+  }
+  .thumbStats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-6);
+    margin: var(--space-2) 0 0;
+    font-size: var(--text-xs);
+
+    & div {
+      display: flex;
+      gap: var(--space-1-5);
+    }
+    & dt {
+      color: var(--color-fg-muted);
+    }
+    & dd {
+      margin: 0;
+      color: var(--color-fg);
+      font-weight: var(--weight-semibold);
+      font-variant-numeric: tabular-nums;
+    }
+  }
+
+  /* ---- 整理候補 ---- */
+  .candidates {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .candidatesHead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+
+    & .heading {
+      margin: 0;
+    }
+  }
+  .dirFilter {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+  .dirLabel {
+    flex-shrink: 0;
+    color: var(--color-fg-muted);
+    font-size: var(--text-xs);
+  }
+  .headNote {
+    margin-inline-start: auto;
+    color: var(--color-fg-subtle);
+  }
+  /* 変換で大きく減る見込み (高ビットレートの一覧) */
+  .savingHigh {
+    color: var(--color-success-fg);
+    font-weight: 600;
+  }
+  .meta {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1-5);
+    color: var(--color-fg-subtle);
+    font-size: 0.6875rem;
+  }
+  .rating {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    color: var(--palette-amber-500);
+    font-weight: var(--weight-bold);
+
+    & svg {
+      width: 0.6875rem;
+      height: 0.6875rem;
+    }
+  }
+  .size {
+    flex-shrink: 0;
+    color: var(--color-fg);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* ---- 重複・ゴミ箱・AI モデル・残りファイル (StorageDuplicates / Storage*Panel) ---- */
+@layer ui {
+  .dupList {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .dupActions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    font-size: var(--text-xs);
+  }
+  .calloutBody {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+  .calloutActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .quarantineRow {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-1-5) var(--space-4);
+    border-top: 1px solid var(--color-border);
+  }
+  /* 残りファイルの一覧は長くなりうるので、パネルの中でスクロールさせる */
+  .scrollList {
+    max-height: 15rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}

@@ -4,15 +4,21 @@ import { useShallow } from 'zustand/shallow';
 import { usePlayerStore } from '../../store/usePlayerStore';
 import { useTagStore } from '../../store/useTagStore';
 import { useLibraryStore } from '../../store/useLibraryStore';
-import { TagBadge } from '../Library/TagBadge';
+import { TagBadge, tagColorStyle } from '../Library/TagBadge';
+import { VideoOrganizerPanel } from '../common/VideoOrganizerPanel';
 import { formatTime } from '../../utils/time';
+import {
+  Maximize2, PanelBottomClose, PanelBottomOpen, Pause, Play, SkipBack, SkipForward, Star, X,
+} from "lucide-react";
+import { Button, Slider } from "../ui";
+import styles from './MiniPlayer.module.css';
 
 export function MiniPlayer() {
   const { t } = useTranslation();
   const {
     currentVideo, playbackTime, duration, isPaused,
-    queue, queueIndex, isMiniPlayer,
-    pauseResume, seekTo, quit, playNext, playPrev, toggleMiniPlayer,
+    queue, queueIndex, isMiniPlayer, miniPlayerSize,
+    pauseResume, seekTo, quit, playNext, playPrev, toggleMiniPlayer, setMiniPlayerSize, patchVideoFields,
   } = usePlayerStore(useShallow((s) => ({
     currentVideo: s.currentVideo,
     playbackTime: s.playbackTime,
@@ -21,12 +27,15 @@ export function MiniPlayer() {
     queue: s.queue,
     queueIndex: s.queueIndex,
     isMiniPlayer: s.isMiniPlayer,
+    miniPlayerSize: s.miniPlayerSize,
     pauseResume: s.pauseResume,
     seekTo: s.seekTo,
     quit: s.quit,
     playNext: s.playNext,
     playPrev: s.playPrev,
     toggleMiniPlayer: s.toggleMiniPlayer,
+    setMiniPlayerSize: s.setMiniPlayerSize,
+    patchVideoFields: s.patchVideoFields,
   })));
 
   const { videoTags, categories, fetchVideoTags } = useTagStore(useShallow((s) => ({
@@ -48,15 +57,19 @@ export function MiniPlayer() {
   }, [playbackTime]);
 
   useEffect(() => {
-    setLocalRating(currentVideo?.rating ?? 0);
     if (currentVideo) {
       fetchVideoTags(currentVideo.id);
     }
   }, [currentVideo?.id]);
 
+  // 中サイズの編集欄で変えた評価もこちらに反映する
+  useEffect(() => {
+    setLocalRating(currentVideo?.rating ?? 0);
+  }, [currentVideo?.id, currentVideo?.rating]);
+
   if (!isMiniPlayer) return null;
 
-  const pct = duration > 0 ? (playbackTime / duration) * 100 : 0;
+  const isMedium = miniPlayerSize === 'medium';
   const hasPrev = queue.length > 0 && queueIndex > 0;
   const hasNext = queue.length > 0 && queueIndex < queue.length - 1;
   const title = currentVideo
@@ -73,150 +86,149 @@ export function MiniPlayer() {
     const next = star === localRating ? 0 : star;
     setLocalRating(next);
     await updateVideo(currentVideo.id, { rating: next });
+    patchVideoFields(currentVideo.id, { rating: next });
   };
 
+  const sizeLabel = isMedium ? t('player.miniPlayerCompact') : t('player.miniPlayerMedium');
+
   return (
-    <div className="flex flex-col h-screen w-screen bg-gray-900 text-white overflow-hidden select-none">
+    <div className={styles.root} data-size={miniPlayerSize}>
       {/* タイトル行 */}
-      <div className="flex items-center gap-2 px-3 pt-3 pb-1 shrink-0">
-        <span className="flex-1 text-xs text-gray-300 truncate min-w-0" title={title}>
+      <div className={styles.titleRow}>
+        <span className={styles.title} title={title}>
           {title}
         </span>
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={sizeLabel}
+          aria-pressed={isMedium}
+          onClick={() => setMiniPlayerSize(isMedium ? 'compact' : 'medium')}
+          title={sizeLabel}
+        >
+          {isMedium ? <PanelBottomClose aria-hidden /> : <PanelBottomOpen aria-hidden />}
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={t('player.backToNormal')}
           onClick={toggleMiniPlayer}
-          className="text-gray-400 hover:text-white text-xs px-1.5 py-0.5 rounded hover:bg-gray-700 shrink-0"
           title={t('player.backToNormal')}
         >
-          ⇲
-        </button>
+          <Maximize2 aria-hidden />
+        </Button>
       </div>
 
       {/* シークバー */}
-      <div className="px-3 pb-1 shrink-0">
-        <div className="flex items-center gap-1.5">
-          <span className="text-[10px] text-gray-500 tabular-nums w-8 text-right shrink-0">
-            {formatTime(localSeek)}
-          </span>
-          <div className="flex-1 relative h-4 flex items-center">
-            <div className="absolute inset-x-0 h-1 rounded-full bg-gray-700">
-              <div
-                className="h-full rounded-full bg-blue-500 pointer-events-none"
-                style={{ width: `${pct}%` }}
-              />
-            </div>
-            <input
-              type="range"
-              className="absolute inset-x-0 w-full opacity-0 cursor-pointer h-4"
-              min={0}
-              max={duration > 0 ? duration : 100}
-              step={0.5}
-              value={localSeek}
-              onChange={(e) => { isDraggingSeek.current = true; setLocalSeek(Number(e.target.value)); }}
-              onMouseDown={() => { isDraggingSeek.current = true; }}
-              onMouseUp={(e) => {
-                isDraggingSeek.current = false;
-                seekTo(Number((e.target as HTMLInputElement).value));
-              }}
-              onTouchStart={() => { isDraggingSeek.current = true; }}
-              onTouchEnd={(e) => {
-                isDraggingSeek.current = false;
-                seekTo(Number((e.target as HTMLInputElement).value));
-              }}
-            />
-          </div>
-          <span className="text-[10px] text-gray-500 tabular-nums w-8 shrink-0">
-            {duration > 0 ? formatTime(duration) : '--:--'}
-          </span>
-        </div>
+      <div className={styles.seekRow}>
+        <span className={styles.time} data-align="end">
+          {formatTime(localSeek)}
+        </span>
+        <Slider
+          className={styles.seek}
+          min={0}
+          max={duration > 0 ? duration : 100}
+          step={0.5}
+          value={[localSeek]}
+          onValueChange={([v]) => { isDraggingSeek.current = true; setLocalSeek(v); }}
+          onValueCommit={([v]) => { isDraggingSeek.current = false; seekTo(v); }}
+          thumbLabel={t('player.seek')}
+        />
+        <span className={styles.time}>
+          {duration > 0 ? formatTime(duration) : '--:--'}
+        </span>
       </div>
 
       {/* コントロールボタン */}
-      <div className="flex items-center justify-center gap-1 px-3 pb-3 shrink-0">
-        <button
-          type="button"
+      <div className={styles.controls}>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={t('player.prevVideo')}
           onClick={playPrev}
           disabled={!hasPrev}
-          className="p-1.5 rounded hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed text-gray-300"
           title={t('player.prevVideo')}
         >
-          ⏮
-        </button>
-        <button
-          type="button"
+          <SkipBack aria-hidden />
+        </Button>
+        <Button
+          variant="primary"
+          size="icon"
           onClick={pauseResume}
-          className="p-1.5 rounded hover:bg-gray-700 text-white w-9 text-center"
           title={isPaused ? t('player.playTooltip') : t('player.pauseTooltip')}
+          aria-label={isPaused ? t('player.playTooltip') : t('player.pauseTooltip')}
         >
-          {isPaused ? '▶' : '⏸'}
-        </button>
-        <button
-          type="button"
+          {isPaused ? <Play aria-hidden fill="currentColor" /> : <Pause aria-hidden fill="currentColor" />}
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={t('player.nextVideo')}
           onClick={playNext}
           disabled={!hasNext}
-          className="p-1.5 rounded hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed text-gray-300"
           title={t('player.nextVideo')}
         >
-          ⏭
-        </button>
+          <SkipForward aria-hidden />
+        </Button>
 
-        <div className="flex-1" />
+        <div className={styles.spacer} />
 
         {queue.length > 0 && (
-          <span className="text-[10px] text-gray-500 tabular-nums">
+          <span className={styles.queuePos}>
             {t('player.queuePosition', { current: queueIndex + 1, total: queue.length })}
           </span>
         )}
 
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={t('player.endPlayback')}
           onClick={quit}
-          className="p-1.5 rounded hover:bg-red-700 text-gray-400 hover:text-white text-xs ml-1"
           title={t('player.endPlayback')}
         >
-          ✕
-        </button>
+          <X aria-hidden />
+        </Button>
       </div>
 
       {/* 評価・カテゴリ・タグ */}
-      <div className="flex-1 overflow-y-auto px-3 pb-3 flex flex-col gap-2 border-t border-gray-800">
-        {/* 評価 */}
-        <div className="flex items-center gap-0.5 pt-2">
-          {[1, 2, 3, 4, 5].map((star) => (
-            <button
-              key={star}
-              type="button"
-              className={`text-base leading-none transition-colors ${
-                star <= localRating
-                  ? 'text-yellow-400'
-                  : 'text-gray-600 hover:text-yellow-300'
-              }`}
-              onClick={() => handleRatingClick(star)}
-              title={`${star}★`}
-            >
-              ★
-            </button>
-          ))}
-        </div>
+      <div className={styles.info}>
+        {isMedium && currentVideo ? (
+          // 中サイズ: 評価・カテゴリ・タグを編集できる
+          <VideoOrganizerPanel key={currentVideo.id} video={currentVideo} dense />
+        ) : (
+          <>
+            {/* 評価 (星はボタンの見た目ではないクリック要素) */}
+            <div className={styles.stars}>
+              {[1, 2, 3, 4, 5].map((star) => (
+                <button
+                  key={star}
+                  type="button"
+                  className={styles.star}
+                  data-active={star <= localRating || undefined}
+                  aria-label={t('detail.ratingStar', { count: star })}
+                  aria-pressed={star <= localRating}
+                  onClick={() => handleRatingClick(star)}
+                >
+                  <Star aria-hidden fill="currentColor" />
+                </button>
+              ))}
+            </div>
 
-        {/* カテゴリ */}
-        {category && (
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span
-              className="w-2 h-2 rounded-full shrink-0"
-              style={{ backgroundColor: category.color }}
-            />
-            <span className="text-[11px] text-gray-300 truncate">{category.name}</span>
-          </div>
-        )}
+            {category && (
+              <div className={styles.category}>
+                <span className={styles.categoryDot} style={tagColorStyle(category.color)} />
+                <span className={styles.categoryName}>{category.name}</span>
+              </div>
+            )}
 
-        {/* タグ */}
-        {currentTags.length > 0 && (
-          <div className="flex flex-wrap gap-1">
-            {currentTags.map((tag) => (
-              <TagBadge key={tag.id} tag={tag} />
-            ))}
-          </div>
+            {currentTags.length > 0 && (
+              <div className={styles.tags}>
+                {currentTags.map((tag) => (
+                  <TagBadge key={tag.id} tag={tag} size="sm" />
+                ))}
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

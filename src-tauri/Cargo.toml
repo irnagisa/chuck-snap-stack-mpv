@@ -1,6 +1,6 @@
 [package]
 name = "chuck-snap-stack"
-version = "1.0.1"
+version = "1.0.4"
 description = "Chuck Snap Stack - Media Manager & Viewer"
 authors = ["irnagisa"]
 edition = "2021"
@@ -42,6 +42,7 @@ sha2 = "0.10"
 rand = "0.8"
 sysinfo = { version = "0.32", default-features = false, features = ["disk"] }
 scraper = "0.20"
+unicode-normalization = "0.1"
 tauri-plugin-wdio-webdriver = "1"
 # default-features を無効化し api-22 以降を含めない: SessionBuilder::new() が
 # api-22 で追加された SessionOptionsSetEpSelectionPolicy(MaxEfficiency) を無条件に呼ぶが、
@@ -49,3 +50,8 @@ tauri-plugin-wdio-webdriver = "1"
 # (Session::builder() から一切復帰しない) 問題を確認したため、api-21 に留める。
 ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "ndarray", "api-21"] }
 ndarray = "0.17"
+webp = { version = "0.3.1", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+# 再生中に変換の ffmpeg を止める・動かす (SIGSTOP / SIGCONT)
+libc = "0.2"

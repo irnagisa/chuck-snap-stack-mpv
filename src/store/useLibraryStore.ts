@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
-import type { Video, Tag } from '../types';
+import type { Video, Tag, VideoGroupInfo } from '../types';
 import {
   generateThumbnailsWorker,
   rescanVideoWorker,
@@ -13,6 +13,17 @@ import { useToastStore, toast } from './useToastStore';
 import { RECENT_FOLDERS_SETTING_KEY, type RecentFolderEntry } from './useHomeStore';
 
 const RECENT_FOLDERS_MAX = 8;
+
+const COLLAPSE_GROUPS_KEY = 'collapseGroups';
+
+/** グループをまとめて表示するか (既定はまとめる) */
+function readCollapseGroups(): boolean {
+  try {
+    return localStorage.getItem(COLLAPSE_GROUPS_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
 
 async function recordRecentFolder(dir: string): Promise<void> {
   const raw = await invoke<string | null>('db_get_setting', { key: RECENT_FOLDERS_SETTING_KEY });
@@ -32,11 +43,13 @@ async function recordRecentFolder(dir: string): Promise<void> {
   });
 }
 
-export type SortBy = 'created_at' | 'duration' | 'rating';
+export type SortBy = 'created_at' | 'duration' | 'rating' | 'file_size';
 export type SortOrder = 'desc' | 'asc';
 export type WatchedStatus = 'all' | 'watched' | 'unwatched';
 export type TagFilterMode = 'and' | 'or';
 export type MediaTypeFilter = 'all' | 'video' | 'audio' | 'image';
+export type Av1Filter = 'all' | 'only' | 'exclude';
+export type RatingMode = 'gte' | 'lte' | 'eq';
 
 interface ScanResult {
   newCount: number;
@@ -56,14 +69,22 @@ interface LibraryState {
   filterTagIds: number[];
   filterTagMode: TagFilterMode;
   filterMinRating: number;
+  filterRatingMode: RatingMode;
   filterHasAudio: number | null;
   filterMinDuration: number;
   filterMaxDuration: number;
   filterWatchedStatus: WatchedStatus;
+  /** 新着 (まだ詳細を開いても再生してもいない) だけにする */
+  filterNewOnly: boolean;
   filterWatchDir: string | null;
   filterMediaType: MediaTypeFilter;
+  filterAv1: Av1Filter;
+  /** グループ (シリーズ・別パターン) を代表の 1 件にまとめて表示する */
+  filterCollapseGroups: boolean;
   filterSortBy: SortBy;
   filterSortOrder: SortOrder;
+  /** 表示中の動画が入っているグループ (動画 ID → グループ) */
+  videoGroups: Record<number, VideoGroupInfo>;
   watchDirs: string[];
   isScanning: boolean;
   isThumbnailGenerating: boolean;
@@ -78,19 +99,28 @@ interface LibraryActions {
   initDb: () => Promise<void>;
   incrementWatchCount: (videoId: number) => Promise<void>;
   fetchVideos: () => Promise<void>;
-  fetchAllForShuffle: () => Promise<Video[]>;
+  /** 絞り込みに合う全件。collapseGroups を省くと一覧の表示 (グループをまとめるか) に合わせる */
+  fetchAllForShuffle: (opts?: { collapseGroups?: boolean }) => Promise<Video[]>;
   setSearch: (search: string) => Promise<void>;
   setCategoryFilter: (id: number | null) => Promise<void>;
   toggleTagFilter: (tagId: number) => Promise<void>;
   clearTagFilters: () => Promise<void>;
+  /** サイドバーで選べる絞り込み (カテゴリ・フォルダ・タグ) をまとめて解除する */
+  clearSidebarFilters: () => Promise<void>;
   setTagMode: (mode: TagFilterMode) => Promise<void>;
   setMinRating: (rating: number) => Promise<void>;
+  setRatingMode: (mode: RatingMode) => Promise<void>;
   setHasAudio: (hasAudio: number | null) => Promise<void>;
   setMinDuration: (seconds: number) => Promise<void>;
   setMaxDuration: (seconds: number) => Promise<void>;
   setWatchedStatus: (status: WatchedStatus) => Promise<void>;
+  setNewOnly: (newOnly: boolean) => Promise<void>;
+  /** 詳細を開いた・再生した動画を一覧の上で新着から外す (DB はコマンド側で外している) */
+  markSeen: (videoId: number) => void;
   setWatchDirFilter: (dir: string | null) => Promise<void>;
   setMediaType: (mediaType: MediaTypeFilter) => Promise<void>;
+  setAv1Filter: (av1: Av1Filter) => Promise<void>;
+  setCollapseGroups: (collapse: boolean) => Promise<void>;
   setSort: (sortBy: SortBy, sortOrder: SortOrder) => Promise<void>;
   setPage: (page: number) => Promise<void>;
   scanAndImport: (path: string, useDirectoryAsCategory?: boolean) => Promise<void>;
@@ -102,7 +132,9 @@ interface LibraryActions {
   pauseThumbnails: () => void;
   resumeThumbnails: () => void;
   updateProgress: (videoId: number, progress: number) => Promise<void>;
-  updateVideo: (videoId: number, updates: Partial<Pick<Video, 'title' | 'rating' | 'path' | 'media_type' | 'source_url'>>) => Promise<void>;
+  updateVideo: (videoId: number, updates: Partial<Pick<Video, 'title' | 'rating' | 'path' | 'media_type' | 'source_url' | 'created_at'>>) => Promise<void>;
+  /** 表示中の一覧の 1 件だけを書き換える (DB には書かない。一覧全体を読み直さずに済ませるため) */
+  patchVideo: (videoId: number, updates: Partial<Video>) => void;
   deleteVideo: (videoId: number) => Promise<void>;
   removeVideo: (videoId: number) => Promise<void>;
   removeMultiple: (videoIds: number[]) => Promise<void>;
@@ -110,7 +142,8 @@ interface LibraryActions {
   addVideoFromPath: (path: string, title: string, sourceUrl?: string, sourceType?: string) => Promise<number | null>;
   removeVideoByPath: (path: string) => Promise<void>;
   batchWatcherUpdate: (batch: { creates: { path: string; title: string }[]; removes: string[]; renames: { old_path: string; new_path: string; title: string }[] }) => Promise<void>;
-  moveVideoFile: (videoId: number, destDir: string) => Promise<string | null>;
+  /** sourcePath は表示中の一覧に無い動画 (ミニプレイヤーで再生中など) を動かすときに渡す */
+  moveVideoFile: (videoId: number, destDir: string, sourcePath?: string) => Promise<string | null>;
   renameVideoFile: (videoId: number, newPath: string) => Promise<void>;
   updateVideoPath: (oldPath: string, newPath: string) => Promise<void>;
   addPendingRemovedWatchDir: (dir: string) => void;
@@ -161,14 +194,19 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
   filterTagIds: [],
   filterTagMode: 'and',
   filterMinRating: 0,
+  filterRatingMode: 'gte',
   filterHasAudio: null,
   filterMinDuration: 0,
   filterMaxDuration: 0,
   filterWatchedStatus: 'all',
+  filterNewOnly: false,
   filterWatchDir: null,
   filterMediaType: 'all',
+  filterAv1: 'all',
+  filterCollapseGroups: readCollapseGroups(),
   filterSortBy: 'created_at',
   filterSortOrder: 'desc',
+  videoGroups: {},
   watchDirs: [],
   isScanning: false,
   isThumbnailGenerating: false,
@@ -213,14 +251,15 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
     const {
       currentPage, pageSize, filterSortBy, filterSortOrder,
       filterSearch, filterCategoryId, filterTagIds, filterTagMode,
-      filterMinRating, filterHasAudio, filterMinDuration, filterMaxDuration,
-      filterWatchedStatus, filterWatchDir, filterMediaType,
+      filterMinRating, filterRatingMode, filterHasAudio, filterMinDuration, filterMaxDuration,
+      filterWatchedStatus, filterNewOnly, filterWatchDir, filterMediaType, filterAv1, filterCollapseGroups,
     } = get();
 
     const result = await invoke<{
       videos: Video[];
       totalCount: number;
       videoTags: { videoId: number; id: number; name: string; color: string; icon: string | null; tagCategoryId: number | null; createdAt: string }[];
+      videoGroups: ({ videoId: number } & VideoGroupInfo)[];
     }>('db_fetch_videos', {
       filter: {
         filterSearch,
@@ -228,12 +267,16 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
         filterTagIds,
         filterTagMode,
         filterMinRating,
+        filterRatingMode,
         filterHasAudio,
         filterMinDuration,
         filterMaxDuration: filterMaxDuration > 0 ? filterMaxDuration : null,
         filterWatchedStatus,
+        filterNewOnly,
         filterWatchDir,
         filterMediaType,
+        filterAv1,
+        filterCollapseGroups,
         filterSortBy,
         filterSortOrder,
         currentPage,
@@ -244,7 +287,9 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
     const { videos, totalCount, videoTags: videoTagRows } = result;
     const maxPage = Math.max(1, Math.ceil(totalCount / pageSize));
     const page = Math.min(currentPage, maxPage);
-    set({ videos, totalCount, currentPage: page });
+    const videoGroups: Record<number, VideoGroupInfo> = {};
+    for (const { videoId, ...info } of result.videoGroups ?? []) videoGroups[videoId] = info;
+    set({ videos, totalCount, currentPage: page, videoGroups });
 
     const prevVideoTags = useTagStore.getState().videoTags;
     const videoTagsMap: Record<number, Tag[]> = {};
@@ -270,7 +315,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
     useTagStore.setState({ videoTags: normalizedVideoTags });
   },
 
-  fetchAllForShuffle: async () => {
+  fetchAllForShuffle: async (opts) => {
     const { filterSortBy, filterSortOrder } = get();
     return invoke<Video[]>('db_fetch_all_for_shuffle', {
       filter: {
@@ -279,12 +324,16 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
         filterTagIds: get().filterTagIds,
         filterTagMode: get().filterTagMode,
         filterMinRating: get().filterMinRating,
+        filterRatingMode: get().filterRatingMode,
         filterHasAudio: get().filterHasAudio,
         filterMinDuration: get().filterMinDuration,
         filterMaxDuration: get().filterMaxDuration > 0 ? get().filterMaxDuration : null,
         filterWatchedStatus: get().filterWatchedStatus,
+        filterNewOnly: get().filterNewOnly,
         filterWatchDir: get().filterWatchDir,
         filterMediaType: get().filterMediaType,
+        filterAv1: get().filterAv1,
+        filterCollapseGroups: opts?.collapseGroups ?? get().filterCollapseGroups,
         filterSortBy,
         filterSortOrder,
         currentPage: 1,
@@ -317,6 +366,11 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
     await get().fetchVideos();
   },
 
+  clearSidebarFilters: async () => {
+    set({ filterCategoryId: null, filterWatchDir: null, filterTagIds: [], currentPage: 1 });
+    await get().fetchVideos();
+  },
+
   setTagMode: async (mode: TagFilterMode) => {
     set({ filterTagMode: mode, currentPage: 1 });
     await get().fetchVideos();
@@ -324,6 +378,11 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
 
   setMinRating: async (rating: number) => {
     set({ filterMinRating: rating, currentPage: 1 });
+    await get().fetchVideos();
+  },
+
+  setRatingMode: async (mode: RatingMode) => {
+    set({ filterRatingMode: mode, currentPage: 1 });
     await get().fetchVideos();
   },
 
@@ -347,6 +406,18 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
     await get().fetchVideos();
   },
 
+  setNewOnly: async (newOnly: boolean) => {
+    set({ filterNewOnly: newOnly, currentPage: 1 });
+    await get().fetchVideos();
+  },
+
+  markSeen: (videoId: number) => {
+    // 新着だけの絞り込み中でも一覧からは外さない (見ている最中に消えないように。次に読み直すと外れる)
+    set((state) => ({
+      videos: state.videos.map((v) => (v.id === videoId && v.status === 'inbox' ? { ...v, status: 'active' } : v)),
+    }));
+  },
+
   setWatchDirFilter: async (dir: string | null) => {
     set({ filterWatchDir: dir, currentPage: 1 });
     if (dir) {
@@ -359,6 +430,21 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
 
   setMediaType: async (mediaType: MediaTypeFilter) => {
     set({ filterMediaType: mediaType, currentPage: 1 });
+    await get().fetchVideos();
+  },
+
+  setAv1Filter: async (av1: Av1Filter) => {
+    set({ filterAv1: av1, currentPage: 1 });
+    await get().fetchVideos();
+  },
+
+  setCollapseGroups: async (collapse: boolean) => {
+    try {
+      localStorage.setItem(COLLAPSE_GROUPS_KEY, collapse ? '1' : '0');
+    } catch {
+      // 保存できなくてもこの起動中は効く
+    }
+    set({ filterCollapseGroups: collapse, currentPage: 1 });
     await get().fetchVideos();
   },
 
@@ -412,7 +498,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
     try {
       const { downloadDir, categoryMode } = useSettingsStore.getState();
 
-      // Sync モード: ルート直下ファイルを Inbox サブフォルダへ移行
+      // Sync モード: ルート直下ファイルを Unsorted サブフォルダへ移行
       if (categoryMode === 'sync') {
         const dirsToMigrate = targetDir ? [targetDir] : get().watchDirs;
         for (const dir of dirsToMigrate) {
@@ -422,15 +508,15 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
               { watchDir: dir }
             );
             if (migrateResult.moved > 0) {
-              toast.success(`${migrateResult.moved}件のファイルを Inbox に移動しました`);
+              toast.success(`${migrateResult.moved}件のファイルを Unsorted フォルダに移動しました`);
             }
             for (const err of migrateResult.errors) {
               console.error('[migrateRootToInbox]', err);
-              toast.error(`Inbox 移行エラー: ${err}`, 8000);
+              toast.error(`Unsorted フォルダへの移動エラー: ${err}`, 8000);
             }
           } catch (migrateErr) {
             console.error('[migrateRootToInbox] 失敗:', migrateErr);
-            toast.error(`Inbox 移行に失敗しました: ${String(migrateErr)}`, 8000);
+            toast.error(`Unsorted フォルダへの移動に失敗しました: ${String(migrateErr)}`, 8000);
           }
         }
       }
@@ -510,7 +596,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
     }));
   },
 
-  updateVideo: async (videoId: number, updates: Partial<Pick<Video, 'title' | 'rating' | 'path' | 'media_type' | 'source_url'>>) => {
+  updateVideo: async (videoId: number, updates: Partial<Pick<Video, 'title' | 'rating' | 'path' | 'media_type' | 'source_url' | 'created_at'>>) => {
     await invoke('db_update_video', {
       videoId,
       title: updates.title ?? null,
@@ -518,10 +604,18 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
       path: updates.path ?? null,
       mediaType: updates.media_type ?? null,
       sourceUrl: updates.source_url ?? null,
+      createdAt: updates.created_at ?? null,
     });
     set((state) => ({
       videos: state.videos.map((v) => v.id === videoId ? { ...v, ...updates } : v),
     }));
+  },
+
+  patchVideo: (videoId, updates) => {
+    set((state) => {
+      if (!state.videos.some((v) => v.id === videoId)) return state;
+      return { videos: state.videos.map((v) => (v.id === videoId ? { ...v, ...updates } : v)) };
+    });
   },
 
   deleteVideo: async (videoId: number) => {
@@ -592,12 +686,12 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
     });
   },
 
-  moveVideoFile: async (videoId: number, destDir: string) => {
-    const video = get().videos.find((v) => v.id === videoId);
-    if (!video) return null;
+  moveVideoFile: async (videoId: number, destDir: string, sourcePath?: string) => {
+    const path = get().videos.find((v) => v.id === videoId)?.path ?? sourcePath;
+    if (!path) return null;
     try {
       const newPath = await invoke<string>('move_video_file', {
-        sourcePath: video.path,
+        sourcePath: path,
         destDir,
       });
       try {
@@ -690,7 +784,9 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
     await invoke('db_increment_watch_count', { videoId });
     set((state) => ({
       videos: state.videos.map((v) =>
-        v.id === videoId ? { ...v, watch_count: (v.watch_count ?? 0) + 1 } : v
+        v.id === videoId
+          ? { ...v, watch_count: (v.watch_count ?? 0) + 1, status: v.status === 'inbox' ? 'active' : v.status }
+          : v
       ),
     }));
   },

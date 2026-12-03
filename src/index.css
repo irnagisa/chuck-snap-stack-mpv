@@ -1,26 +1,16 @@
-@import "tailwindcss";
+/*
+ * カスケードレイヤー順序
+ *   base   : リセット (src/styles/reset.css)
+ *   tokens : デザイントークン・ベーススタイル (src/styles)
+ *   ui     : コンポーネント (*.module.css は @layer ui { ... } で書く)
+ */
+@layer base, tokens, ui;
 
-/* class ベースの dark モード: <html class="dark"> で切り替え */
-@custom-variant dark (&:where(.dark, .dark *));
+@import "./styles/reset.css";
+@import "./styles/tokens.css";
+@import "./styles/base.css";
 
+/* rem の基準。UI 全体 (文字・余白・角丸) がこの値に比例する */
 html {
-  font-size: 13px;
-}
-
-@keyframes loading-bar-slide {
-  0%   { transform: translateX(-100%); }
-  100% { transform: translateX(400%); }
-}
-
-.inbox-loading-bar {
-  animation: loading-bar-slide 1.4s ease-in-out infinite;
-}
-
-@keyframes audioWave {
-  0%   { transform: scaleY(0.3); }
-  100% { transform: scaleY(1.0); }
-}
-
-.audio-wave-bar {
-  transform-origin: bottom;
+  font-size: 14px;
 }

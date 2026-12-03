@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 use tauri::Emitter;
 use tauri_plugin_notification::NotificationExt;
@@ -59,7 +59,7 @@ pub struct ModelStatus {
     pub progress: f32,
 }
 
-fn ai_dir(app: &AppHandle, model_kind: &ModelKind) -> Result<PathBuf, String> {
+pub(crate) fn ai_dir(app: &AppHandle, model_kind: &ModelKind) -> Result<PathBuf, String> {
     let base = app
         .path()
         .app_data_dir()
@@ -86,7 +86,7 @@ pub async fn check_ai_model_status(
     state: tauri::State<'_, AiTaggerState>,
     model_type: String,
 ) -> Result<ModelStatus, String> {
-    let kind = ModelKind::from_str(&model_type);
+    let kind = ModelKind::from_id(&model_type);
     let inner = state.0.lock().map_err(|e| e.to_string())?;
     let model_exists = model_path(&app, &kind)?.exists() && tags_path(&app, &kind)?.exists();
     Ok(ModelStatus {
@@ -103,7 +103,7 @@ pub async fn download_ai_model(
     state: tauri::State<'_, AiTaggerState>,
     model_type: String,
 ) -> Result<(), String> {
-    let kind = ModelKind::from_str(&model_type);
+    let kind = ModelKind::from_id(&model_type);
 
     // Guard: already downloading?
     {
@@ -147,7 +147,7 @@ pub async fn download_ai_model(
 
 async fn download_files(
     app: &AppHandle,
-    dir: &PathBuf,
+    dir: &Path,
     state: &tauri::State<'_, AiTaggerState>,
     kind: &ModelKind,
 ) -> Result<(), String> {
@@ -251,8 +251,9 @@ fn emit_progress(
 /// - The deletion path is derived internally via `ai_dir()`, never from user-supplied path input.
 /// - We verify the resolved path equals the path we independently expect for this model kind,
 ///   ensuring no path traversal is possible even if the internal helpers were somehow changed.
-/// - Only two known filenames (`model.onnx` and the kind-specific tags file) are deleted;
-///   the directory itself is never removed.
+/// - Only known filenames (`model.onnx`, the kind-specific tags file and the unfinished
+///   download `model.onnx.tmp`) are deleted; the directory itself is never removed.
+/// - Refused while a download is running (the download writes into the same directory).
 #[tauri::command]
 pub async fn uninstall_ai_model(
     app: AppHandle,
@@ -260,7 +261,11 @@ pub async fn uninstall_ai_model(
     model_type: String,
 ) -> Result<(), String> {
     // 1. Parse through whitelist — unknown input silently becomes WdTagger
-    let kind = ModelKind::from_str(&model_type);
+    let kind = ModelKind::from_id(&model_type);
+
+    if state.0.lock().map_err(|e| e.to_string())?.downloading {
+        return Err("モデルのダウンロード中は削除できません".into());
+    }
 
     // 2. Resolve deletion directory internally (not from user input)
     let dir = ai_dir(&app, &kind)?;
@@ -277,8 +282,10 @@ pub async fn uninstall_ai_model(
     // 4. Delete only known filenames — never the directory itself
     let model_file = dir.join("model.onnx");
     let tags_file = tags_path(&app, &kind)?;
+    // 中断したダウンロードの残り
+    let partial_file = dir.join("model.onnx.tmp");
 
-    for file in &[&model_file, &tags_file] {
+    for file in &[&model_file, &tags_file, &partial_file] {
         if file.exists() {
             std::fs::remove_file(file)
                 .map_err(|e| format!("ファイルの削除に失敗しました: {}", e))?;
@@ -316,7 +323,7 @@ pub async fn analyze_thumbnail_for_tags(
                 |r| r.get(0),
             )
             .ok();
-        ModelKind::from_str(kind_str.as_deref().unwrap_or("wd-tagger"))
+        ModelKind::from_id(kind_str.as_deref().unwrap_or("wd-tagger"))
     };
 
     // Fetch thumbnail path and existing tags from DB
@@ -410,23 +417,8 @@ pub async fn analyze_thumbnail_for_tags(
     .await?;
     eprintln!("[ai] 推論完了: {}件のタグ候補", ai_tags.len());
 
-    // Build suggestions
-    let result = suggest::build_suggestions(&ai_tags, &user_tags, 20);
-
-    // Persist to DB
-    {
-        let matched_json = serde_json::to_string(&result.matched_tags).unwrap_or_default();
-        let new_json = serde_json::to_string(&result.new_suggestions).unwrap_or_default();
-        let conn = db.conn()?;
-        conn.execute(
-            "UPDATE videos SET ai_tag_suggestions = ?1, ai_new_suggestions = ?2,
-             ai_analyzed_at = datetime('now') WHERE id = ?3",
-            rusqlite::params![matched_json, new_json, video_id],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
-    Ok(result)
+    // 提案はその場で返すだけで DB には残さない (開くたびに推論し直す)
+    Ok(suggest::build_suggestions(&ai_tags, &user_tags, 20))
 }
 
 #[cfg(test)]

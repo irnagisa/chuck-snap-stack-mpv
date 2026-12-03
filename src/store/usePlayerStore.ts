@@ -6,6 +6,27 @@ import { useLibraryStore } from './useLibraryStore';
 import { useSettingsStore } from './useSettingsStore';
 import { toast } from './useToastStore';
 
+export type MiniPlayerSize = 'compact' | 'medium';
+
+const MINI_PLAYER_SIZE_KEY = 'miniPlayerSize';
+
+// 前回のミニプレイヤーの大きさを覚えておく (ストレージが使えないときは compact)
+function loadMiniPlayerSize(): MiniPlayerSize {
+  try {
+    return localStorage.getItem(MINI_PLAYER_SIZE_KEY) === 'medium' ? 'medium' : 'compact';
+  } catch {
+    return 'compact';
+  }
+}
+
+function saveMiniPlayerSize(size: MiniPlayerSize) {
+  try {
+    localStorage.setItem(MINI_PLAYER_SIZE_KEY, size);
+  } catch {
+    // 保存できなくても動作には影響しない
+  }
+}
+
 interface PlayerState {
   currentVideo: Video | null;
   playbackTime: number;
@@ -14,6 +35,8 @@ interface PlayerState {
   isLooping: boolean;
   isShuffle: boolean;
   isMiniPlayer: boolean;
+  /** ミニプレイヤーの大きさ。medium は評価・カテゴリ・タグを編集できる */
+  miniPlayerSize: MiniPlayerSize;
   queue: Video[];
   queueIndex: number;
   originalQueue: Video[];
@@ -34,6 +57,7 @@ interface PlayerActions {
   toggleLoop: () => Promise<void>;
   toggleShuffle: () => Promise<void>;
   toggleMiniPlayer: () => void;
+  setMiniPlayerSize: (size: MiniPlayerSize) => void;
   playShuffleAll: () => Promise<void>;
   setSpeed: (speed: number) => Promise<void>;
   setAbLoopA: () => Promise<void>;
@@ -43,10 +67,17 @@ interface PlayerActions {
   reorderQueue: (newQueue: Video[]) => void;
   removeFromQueue: (videoId: number) => void;
   jumpToQueue: (index: number) => Promise<void>;
+  patchVideoFields: (videoId: number, updates: Partial<Video>) => void;
 }
 
 // モジュールレベルで一度だけリスナーを登録する
 let listenersInitialized = false;
+
+// シークしてから mpv がその位置を返すまでのあいだ、シーク前の位置のイベントでシークバーが戻らないようにする。
+// 変換中など CPU が混んでいると mpv の返事が遅れ、古い位置のイベントが後から届く
+const SEEK_SETTLE_TOLERANCE = 1.5; // 秒。この範囲の位置が届いたら mpv が追いついたとみなす
+const SEEK_SETTLE_TIMEOUT_MS = 2000; // 届かなくてもこれだけ経ったら mpv の値に戻す
+let pendingSeek: { target: number; until: number } | null = null;
 // HMR 時の重複登録防止: unlisten 関数を保持しておきモジュール破棄時に解除する
 const unlistenFns: Promise<() => void>[] = [];
 
@@ -68,6 +99,11 @@ function initListeners(
 
   // mpv のプロパティ変化をリアルタイムで受信
   safeListen<number>('mpv://playback-time', (e) => {
+    if (pendingSeek) {
+      const settled = Math.abs(e.payload - pendingSeek.target) <= SEEK_SETTLE_TOLERANCE;
+      if (!settled && Date.now() < pendingSeek.until) return;
+      pendingSeek = null;
+    }
     set({ playbackTime: e.payload });
   });
 
@@ -136,6 +172,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
     isLooping: false,
     isShuffle: false,
     isMiniPlayer: false,
+    miniPlayerSize: loadMiniPlayerSize(),
     queue: [],
     queueIndex: -1,
     originalQueue: [],
@@ -279,19 +316,27 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
       });
     },
 
+    // 一時停止・シークは mpv の返事 (mpv://pause・mpv://playback-time) を待たずに先に表示を変える。
+    // CPU が混んでいると返事が遅れ、押しても反応しないように見えるため
     pauseResume: async () => {
+      const prev = get().isPaused;
+      set({ isPaused: !prev });
       try {
         await invoke('pause_resume');
       } catch {
-        // 無視
+        set({ isPaused: prev });
       }
     },
 
     seekTo: async (seconds: number) => {
+      const prev = get().playbackTime;
+      pendingSeek = { target: seconds, until: Date.now() + SEEK_SETTLE_TIMEOUT_MS };
+      set({ playbackTime: seconds });
       try {
         await invoke('seek', { seconds });
       } catch {
-        // 無視
+        pendingSeek = null;
+        set({ playbackTime: prev });
       }
     },
 
@@ -311,10 +356,24 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
       const next = !get().isMiniPlayer;
       set({ isMiniPlayer: next });
       const cmd = next ? 'enter_mini_player' : 'exit_mini_player';
-      invoke(cmd).catch((e: unknown) => {
+      const args = next ? { size: get().miniPlayerSize } : undefined;
+      invoke(cmd, args).catch((e: unknown) => {
         console.error(`[toggleMiniPlayer] ${cmd} 失敗:`, e);
         // invoke 失敗時はステートを元に戻す
         set({ isMiniPlayer: !next });
+      });
+    },
+
+    setMiniPlayerSize: (size: MiniPlayerSize) => {
+      const prev = get().miniPlayerSize;
+      if (prev === size) return;
+      set({ miniPlayerSize: size });
+      saveMiniPlayerSize(size);
+      if (!get().isMiniPlayer) return;
+      invoke('set_mini_player_size', { size }).catch((e: unknown) => {
+        console.error('[setMiniPlayerSize] set_mini_player_size 失敗:', e);
+        set({ miniPlayerSize: prev });
+        saveMiniPlayerSize(prev);
       });
     },
 
@@ -481,6 +540,17 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
       invoke<Chapter[]>('get_chapters', { videoPath: video.path })
         .then((chapters) => set({ chapters }))
         .catch(() => { set({ chapters: [] }); });
+    },
+
+    // useLibraryStore 側で動画情報 (評価等) を更新した際、
+    // currentVideo/queue/originalQueue にも同じ変更を反映して食い違いを防ぐ
+    patchVideoFields: (videoId: number, updates: Partial<Video>) => {
+      const { currentVideo, queue, originalQueue } = get();
+      set({
+        currentVideo: currentVideo?.id === videoId ? { ...currentVideo, ...updates } : currentVideo,
+        queue: queue.map((v) => v.id === videoId ? { ...v, ...updates } : v),
+        originalQueue: originalQueue.map((v) => v.id === videoId ? { ...v, ...updates } : v),
+      });
     },
   };
 });

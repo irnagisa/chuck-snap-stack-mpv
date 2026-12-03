@@ -1,10 +1,11 @@
 use serde::Serialize;
 use walkdir::WalkDir;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::fs;
 
 use super::settings::SharedAppSettings;
-use super::utils::{resolve_unique_path, validate_image_output_path, validate_media_path, validate_path, validate_text_path, validate_video_path};
+use super::utils::{normalize_path_str, resolve_unique_path, validate_image_output_path, validate_media_path, validate_path, validate_text_path, validate_video_path};
+use super::webp_thumb::{ffmpeg_to_webp, write_webp};
 use crate::db::DbState;
 
 #[derive(Serialize)]
@@ -46,6 +47,30 @@ fn is_animated_webp(path: &str) -> bool {
         && &buf[8..12] == b"WEBP"
         && &buf[12..16] == b"VP8X"
         && (buf[20] & 0x02) != 0
+}
+
+/// アニメーション WebP の先頭フレームを幅 320px に縮めて返す。
+/// 画像が 320px より狭いときは拡大しない。
+fn decode_first_frame(src: &Path) -> Result<image::DynamicImage, String> {
+    let img = image::ImageReader::open(src)
+        .map_err(|e| e.to_string())?
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .decode() // アニメーション WebP は先頭フレームが返る
+        .map_err(|e| e.to_string())?;
+    Ok(if img.width() > 320 {
+        img.resize(320, u32::MAX, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    })
+}
+
+/// アニメーション WebP から静止画のサムネイルを作る (先頭フレームを非可逆 WebP にする)
+async fn animated_webp_first_frame_thumbnail(video_path: &str, output_path: &str) -> Result<(), String> {
+    let (src, out) = (PathBuf::from(video_path), output_path.to_string());
+    tokio::task::spawn_blocking(move || write_webp(&decode_first_frame(&src)?, &out))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[derive(Serialize)]
@@ -117,22 +142,27 @@ pub fn scan_dir_core(path: &str) -> ScanResult {
             skipped_count += 1;
             continue;
         };
-        let title = entry
-            .path()
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
+        // macOS (APFS/HFS+) はファイル名を NFD 分解形で返すため、DB 保存前に NFC へ
+        // 正規化する (normalize_path_str のドキュメント参照)。
+        let title = normalize_path_str(
+            entry
+                .path()
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(""),
+        );
         let file_path = entry.path().to_path_buf();
         let parent_dir_name = file_path.parent().and_then(|p| {
             if p == root {
                 None
             } else {
-                p.file_name().and_then(|n| n.to_str()).map(|s| s.to_string())
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(normalize_path_str)
             }
         });
         files.push(ScannedFile {
-            path: file_path.to_string_lossy().to_string(),
+            path: normalize_path_str(&file_path.to_string_lossy()),
             title,
             parent_dir_name,
             media_type: media_type.to_string(),
@@ -188,32 +218,25 @@ pub async fn generate_thumbnail(
     // 画像ファイルはffprobeスキップ・シークなしでリサイズのみ
     // scale=320:-2: 高さを2の倍数に丸めることで偶数次元を保証する
     if is_image {
-        // アニメーション WebP はファイルヘッダー (24 バイト) でフラグを確認し、
-        // そのままコピーしてアニメーションを保持する
+        // アニメーション WebP はファイルヘッダー (24 バイト) でフラグを確認する。
+        // 小さいものはそのままコピーしてアニメーションを保持し、
+        // 大きいものは丸ごとコピーすると元ファイルと同じ容量を食うため先頭フレームの静止画にする
+        // (ffmpeg はアニメーション WebP を読めないことがあるので image クレートで先頭フレームを取り出す)
         if ext == "webp" && is_animated_webp(&video_path) {
-            tokio::fs::copy(&video_path, &output_path)
-                .await
-                .map_err(|e| e.to_string())?;
+            let size = tokio::fs::metadata(&video_path).await.map_err(|e| e.to_string())?.len();
+            if size <= super::storage::MAX_THUMBNAIL_BYTES {
+                tokio::fs::copy(&video_path, &output_path)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            } else {
+                animated_webp_first_frame_thumbnail(&video_path, &output_path).await?;
+            }
             return Ok(ThumbnailResult { thumbnail_path: output_path, duration: None, has_audio: false });
         }
 
-        let status = tokio::process::Command::new(&ffmpeg_path)
-            .args([
-                "-y", "-i", &video_path,
-                "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "80",
-                &output_path,
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .await
-            .map_err(|e| e.to_string())?;
-
-        return if status.success() && tokio::fs::metadata(&output_path).await.map(|m| m.len() > 0).unwrap_or(false) {
-            Ok(ThumbnailResult { thumbnail_path: output_path, duration: None, has_audio: false })
-        } else {
-            Err("ffmpeg failed".to_string())
-        };
+        ffmpeg_to_webp(&ffmpeg_path, &["-i", &video_path, "-frames:v", "1", "-vf", "scale=320:-2"], &output_path)
+            .await?;
+        return Ok(ThumbnailResult { thumbnail_path: output_path, duration: None, has_audio: false });
     }
 
     // ffprobe で duration と音声ストリーム有無を一括取得 (1プロセス)
@@ -243,19 +266,8 @@ pub async fn generate_thumbnail(
 
     if is_audio {
         // 音声ファイル: 埋め込みアルバムアートを抽出し WebP へ再エンコードする
-        let status = tokio::process::Command::new(&ffmpeg_path)
-            .args([
-                "-y", "-i", &video_path,
-                "-an", "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "80",
-                &output_path,
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .await
-            .map_err(|e| e.to_string())?;
-
-        if status.success() && tokio::fs::metadata(&output_path).await.map(|m| m.len() > 0).unwrap_or(false) {
+        let art = ["-i", &video_path, "-an", "-frames:v", "1", "-vf", "scale=320:-2"];
+        if ffmpeg_to_webp(&ffmpeg_path, &art, &output_path).await.is_ok() {
             return Ok(ThumbnailResult { thumbnail_path: output_path, duration, has_audio: true });
         }
 
@@ -264,24 +276,11 @@ pub async fn generate_thumbnail(
         let wave_filter = "color=c=#1f2937:s=320x180,format=rgb24[bg];\
                            showwavespic=s=320x180:colors=#4ade80:scale=sqrt[wv];\
                            [bg][wv]overlay";
-        let status_wave = tokio::process::Command::new(&ffmpeg_path)
-            .args([
-                "-y", "-i", &video_path,
-                "-filter_complex", wave_filter,
-                "-frames:v", "1", "-q:v", "80",
-                &output_path,
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .await
-            .map_err(|e| e.to_string())?;
-
-        if status_wave.success() && tokio::fs::metadata(&output_path).await.map(|m| m.len() > 0).unwrap_or(false) {
-            return Ok(ThumbnailResult { thumbnail_path: output_path, duration, has_audio: true });
-        }
-
-        return Err("波形画像の生成に失敗しました".to_string());
+        let wave = ["-i", &video_path, "-filter_complex", wave_filter, "-frames:v", "1"];
+        return match ffmpeg_to_webp(&ffmpeg_path, &wave, &output_path).await {
+            Ok(()) => Ok(ThumbnailResult { thumbnail_path: output_path, duration, has_audio: true }),
+            Err(e) => Err(format!("波形画像の生成に失敗しました: {e}")),
+        };
     }
 
     // duration に応じてシーク位置を決定する
@@ -293,58 +292,20 @@ pub async fn generate_thumbnail(
         _ => None, // duration 不明または 1 秒未満: シークなし
     };
 
-    let status = if let Some(ss) = seek_secs {
-        let ss_str = ss.to_string();
-        tokio::process::Command::new(&ffmpeg_path)
-            .args([
-                "-y", "-ss", &ss_str, "-i", &video_path,
-                "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "80",
-                &output_path,
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .await
-            .map_err(|e| e.to_string())?
-    } else {
-        // 1 秒未満: 先頭フレームを直接抽出
-        tokio::process::Command::new(&ffmpeg_path)
-            .args([
-                "-y", "-i", &video_path,
-                "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "80",
-                &output_path,
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .await
-            .map_err(|e| e.to_string())?
+    let first_frame = ["-i", video_path.as_str(), "-frames:v", "1", "-vf", "scale=320:-2"];
+    let result = match seek_secs {
+        Some(ss) => {
+            let ss = ss.to_string();
+            let seeked = ["-ss", &ss, "-i", &video_path, "-frames:v", "1", "-vf", "scale=320:-2"];
+            match ffmpeg_to_webp(&ffmpeg_path, &seeked, &output_path).await {
+                Ok(()) => Ok(()),
+                // シーク先で失敗した・空だった → 先頭フレームで再試行
+                Err(_) => ffmpeg_to_webp(&ffmpeg_path, &first_frame, &output_path).await,
+            }
+        }
+        None => ffmpeg_to_webp(&ffmpeg_path, &first_frame, &output_path).await,
     };
-
-    // 出力ファイルが実際に生成されたか確認する
-    // (短い動画では ffmpeg が成功扱いで終了しても空出力になる場合がある)
-    if status.success() && tokio::fs::metadata(&output_path).await.map(|m| m.len() > 0).unwrap_or(false) {
-        return Ok(ThumbnailResult { thumbnail_path: output_path, duration, has_audio });
-    }
-
-    // シークありで失敗 or 出力が空 → 先頭フレームで再試行
-    let status2 = tokio::process::Command::new(&ffmpeg_path)
-        .args([
-            "-y", "-i", &video_path,
-            "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "80",
-            &output_path,
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .await
-        .map_err(|e| e.to_string())?;
-
-    if status2.success() && tokio::fs::metadata(&output_path).await.map(|m| m.len() > 0).unwrap_or(false) {
-        Ok(ThumbnailResult { thumbnail_path: output_path, duration, has_audio })
-    } else {
-        Err("ffmpeg failed".to_string())
-    }
+    result.map(|()| ThumbnailResult { thumbnail_path: output_path, duration, has_audio })
 }
 
 /// ffprobe で音声ストリームの有無を確認する。
@@ -398,23 +359,10 @@ pub async fn generate_waveform(
     let wave_filter = "color=c=#1f2937:s=320x180,format=rgb24[bg];\
                        showwavespic=s=320x180:colors=#4ade80:scale=sqrt[wv];\
                        [bg][wv]overlay";
-    let status = tokio::process::Command::new(&ffmpeg_path)
-        .args([
-            "-y", "-i", &audio_path,
-            "-filter_complex", wave_filter,
-            "-frames:v", "1", "-q:v", "80",
-            &output_path,
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .await
-        .map_err(|e| e.to_string())?;
-
-    if status.success() && tokio::fs::metadata(&output_path).await.map(|m| m.len() > 0).unwrap_or(false) {
-        Ok(output_path)
-    } else {
-        Err("波形画像の生成に失敗しました".to_string())
+    let wave = ["-i", &audio_path, "-filter_complex", wave_filter, "-frames:v", "1"];
+    match ffmpeg_to_webp(&ffmpeg_path, &wave, &output_path).await {
+        Ok(()) => Ok(output_path),
+        Err(e) => Err(format!("波形画像の生成に失敗しました: {e}")),
     }
 }
 
@@ -422,24 +370,31 @@ pub async fn generate_waveform(
 #[tauri::command]
 pub async fn get_file_size(path: String) -> Result<u64, String> {
     validate_path(&path)?;
-    fs::metadata(&path)
-        .map(|m| m.len())
-        .map_err(|e| format!("ファイルサイズ取得失敗: {e}"))
+    tokio::task::spawn_blocking(move || {
+        fs::metadata(&path)
+            .map(|m| m.len())
+            .map_err(|e| format!("ファイルサイズ取得失敗: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 複数ファイルのサイズをバッチで返す。パスが不正な場合または存在しない場合は None。
 #[tauri::command]
 pub async fn get_file_sizes(paths: Vec<String>) -> Result<Vec<Option<u64>>, String> {
-    let sizes = paths
-        .iter()
-        .map(|p| {
-            validate_path(p)
-                .ok()
-                .and_then(|_| fs::metadata(p).ok())
-                .map(|m| m.len())
-        })
-        .collect();
-    Ok(sizes)
+    tokio::task::spawn_blocking(move || {
+        paths
+            .iter()
+            .map(|p| {
+                validate_path(p)
+                    .ok()
+                    .and_then(|_| fs::metadata(p).ok())
+                    .map(|m| m.len())
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]
@@ -501,11 +456,13 @@ pub async fn delete_video_file(
             ));
         }
     }
-    match fs::remove_file(&path) {
+    tokio::task::spawn_blocking(move || match fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("ファイル削除失敗: {e}")),
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 動画ファイルを指定ディレクトリへ移動し、新しいパスを返す。
@@ -584,7 +541,7 @@ pub async fn move_video_file(source_path: String, dest_dir: String) -> Result<St
                 return Err("移動先がディレクトリ外に解決されました".to_string());
             }
         }
-        return Ok(canonical_dest.to_string_lossy().into_owned());
+        return Ok(normalize_path_str(&canonical_dest.to_string_lossy()));
     }
 
     // rename 失敗 (クロスデバイス) → placeholder fd を保持したまま直接書き込む
@@ -628,7 +585,7 @@ pub async fn move_video_file(source_path: String, dest_dir: String) -> Result<St
         tokio::fs::remove_file(&source)
             .await
             .map_err(|e| format!("元ファイルの削除失敗 (コピー先にデータは存在します): {e}"))?;
-        return Ok(canonical_dest.to_string_lossy().into_owned());
+        Ok(normalize_path_str(&canonical_dest.to_string_lossy()))
     }
 }
 
@@ -713,7 +670,7 @@ pub async fn copy_video_file(source_path: String, dest_dir: String) -> Result<St
             return Err("コピー先がディレクトリ外に解決されました".to_string());
         }
     }
-    Ok(canonical.to_string_lossy().into_owned())
+    Ok(normalize_path_str(&canonical.to_string_lossy()))
 }
 
 /// 複数の動画ファイルを一括削除する。各ファイルの削除成否を (path, success) の配列で返す。
@@ -1197,7 +1154,7 @@ pub async fn migrate_root_files_to_inbox(
         let new_path: String = if tokio::fs::rename(source, &dest_path).await.is_ok() {
             drop(placeholder); // rename 成功: placeholder の inode は置換済み
             match tokio::fs::canonicalize(&dest_path).await {
-                Ok(p) => p.to_string_lossy().into_owned(),
+                Ok(p) => normalize_path_str(&p.to_string_lossy()),
                 Err(e) => {
                     errors.push(format!("移動後パスの正規化失敗 ({old_path}): {e}"));
                     continue;
@@ -1252,7 +1209,7 @@ pub async fn migrate_root_files_to_inbox(
             }
 
             let canonical_dest = match tokio::fs::canonicalize(&dest_path).await {
-                Ok(p) => p.to_string_lossy().into_owned(),
+                Ok(p) => normalize_path_str(&p.to_string_lossy()),
                 Err(e) => {
                     let _ = tokio::fs::remove_file(&dest_path).await;
                     errors.push(format!("コピー先の正規化失敗 ({old_path}): {e}"));
@@ -1342,4 +1299,73 @@ pub async fn cleanup_jpg_thumbnails(
         }
     }
     Ok(count)
+}
+
+#[cfg(test)]
+mod scan_dir_core_tests {
+    use super::*;
+
+    /// テストごとに一意な一時ディレクトリを作成し、テスト終了時に自動削除する。
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "chuck-snap-stack-test-{name}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn scan_dir_core_normalizes_nfd_filename_to_nfc() {
+        let dir = TempDir::new("nfd");
+        // NFD 分解形 (か + 濁点結合文字) のファイル名で作成する
+        let nfd_name = "\u{304B}\u{3099}.mp4";
+        fs::write(dir.0.join(nfd_name), b"dummy").unwrap();
+
+        let result = scan_dir_core(dir.0.to_str().unwrap());
+
+        assert_eq!(result.files.len(), 1);
+        let nfc_title = "\u{304C}"; // NFC 合成形 (が)
+        assert_eq!(result.files[0].title, nfc_title);
+        assert!(
+            result.files[0].path.ends_with(&format!("{nfc_title}.mp4")),
+            "path should end with NFC-normalized filename, got: {}",
+            result.files[0].path
+        );
+    }
+
+    #[test]
+    fn scan_dir_core_finds_ascii_video_file() {
+        let dir = TempDir::new("ascii");
+        fs::write(dir.0.join("video.mp4"), b"dummy").unwrap();
+
+        let result = scan_dir_core(dir.0.to_str().unwrap());
+
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].title, "video");
+        assert_eq!(result.files[0].media_type, "video");
+    }
+
+    #[test]
+    fn scan_dir_core_skips_unsupported_extension() {
+        let dir = TempDir::new("skip");
+        fs::write(dir.0.join("notes.txt"), b"dummy").unwrap();
+
+        let result = scan_dir_core(dir.0.to_str().unwrap());
+
+        assert_eq!(result.files.len(), 0);
+        assert_eq!(result.skipped_count, 1);
+    }
 }

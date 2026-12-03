@@ -8,7 +8,10 @@ Tauri v2 製のメディア管理・ビューワーデスクトップアプリ�
 |---|---|
 | デスクトップフレームワーク | Tauri v2 |
 | フロントエンド | React 19 + TypeScript + Vite |
-| スタイリング | Tailwind CSS v4 |
+| UI プリミティブ | Radix UI (`radix-ui` 統合パッケージ) |
+| スタイリング | Native CSS (CSS Modules + カスケードレイヤー + デザイントークン) |
+| アイコン | Lucide React |
+| アニメーション | Motion (`motion/react`) |
 | 状態管理 | Zustand |
 | バックエンド | Rust (Tauri コマンド) |
 | メディア再生 | mpv (IPC ソケット経由サブプロセス) |
@@ -46,14 +49,13 @@ chuck-snap-stack/
 │   └── wdio.conf.ts
 ├── src/                        # React フロントエンド
 │   ├── components/
-│   │   ├── Home/               # ダッシュボード (HomeView, 各サマリーカード)
+│   │   ├── Home/               # ダッシュボード (HomeView, 新着の件数・各サマリーカード)
 │   │   ├── Library/            # メディアライブラリ UI (32 ファイル)
-│   │   ├── Inbox/              # Inbox・クイックソート UI
 │   │   ├── Player/             # プレイヤー UI (mpv ウィンドウのラッパー)
 │   │   ├── Settings/           # 設定パネル
 │   │   └── common/             # 共通 UI コンポーネント
 │   ├── hooks/                  # カスタムフック
-│   ├── store/                  # Zustand ストア (13 ファイル)
+│   ├── store/                  # Zustand ストア (12 ファイル)
 │   ├── types/                  # TypeScript 型定義
 │   ├── utils/                  # ユーティリティ関数
 │   ├── lib/                    # メディアアイコン等
@@ -61,33 +63,42 @@ chuck-snap-stack/
 │   └── App.tsx
 ├── src-tauri/                  # Rust/Tauri バックエンド
 │   ├── src/
-│   │   ├── commands/           # Tauri コマンド (139 個)
+│   │   ├── commands/           # Tauri コマンド (146 個)
 │   │   │   ├── library.rs      # メディアファイル操作・メタデータ抽出
 │   │   │   ├── mpv.rs          # mpv プロセス管理・IPC
-│   │   │   ├── db_videos.rs    # メディア DB CRUD・Inbox 管理
+│   │   │   ├── db_videos.rs    # メディア DB CRUD・新着
 │   │   │   ├── db_videos_scan.rs # ディレクトリスキャン・インポート
 │   │   │   ├── db_tags.rs      # タグ・カテゴリ DB
 │   │   │   ├── db_playlists.rs # プレイリスト DB
+│   │   │   ├── db_groups.rs    # グループ (シリーズ・別パターン) とファイル名からのまとめる候補
 │   │   │   ├── db_settings.rs  # 設定 DB
 │   │   │   ├── db_stats.rs     # ライブラリ統計
+│   │   │   ├── storage.rs      # 容量の内訳・整理候補・サムネイルの掃除・ゴミ箱と退避フォルダ
+│   │   │   ├── storage_duplicates.rs # 整理画面の重複検出 (中身の一致 + pHash)。抜き出しのハッシュは DB に取っておく。APFS のクローンは空く容量から除く
+│   │   │   ├── storage_leftovers.rs # 途中で止まったダウンロード・変換・AI モデル取得の残りファイル
+│   │   │   ├── fs_clone.rs     # APFS のクローン情報 (共有していない容量・clone id、macOS の getattrlist)
 │   │   │   ├── db_export.rs    # バックアップ・エクスポート
 │   │   │   ├── download.rs     # HTTP ダウンロード
-│   │   │   ├── transcode.rs    # ffmpeg トランスコード
+│   │   │   ├── transcode.rs    # ffmpeg 変換 (AV1 / HEVC / 音声だけ / トラック整理・切り詰め)
+│   │   │   ├── transcode_playback.rs # 再生中に変換の ffmpeg を止める・間引く (SIGSTOP / SIGCONT、設定 transcode_during_playback)
+│   │   │   ├── webp_thumb.rs   # サムネイルの WebP 書き出し (libwebp なしの ffmpeg は PNG 経由)
 │   │   │   ├── ytdlp.rs        # yt-dlp 連携
 │   │   │   ├── watcher.rs      # ファイルシステム監視
 │   │   │   ├── window.rs       # ミニプレイヤーウィンドウ
 │   │   │   ├── webserver.rs    # 組み込み HTTP サーバー (サムネイル配信)
 │   │   │   ├── phash.rs        # 知覚的ハッシュ・重複検出
+│   │   │   ├── media_probe.rs  # 映像の情報 (コーデック・解像度・fps) を ffprobe で調べて media_probe に保存。AV1 にしたときに減る割合の見積もり
+│   │   │   ├── silent_audio.rs # 無音の音声トラックの検出 (volumedetect。既定は数十か所を読む簡易判定、thorough で全体を読む)
 │   │   │   ├── ai.rs           # AI タグ提案 (ONNX)
 │   │   │   ├── link.rs         # URL メタデータ取得・リンクアセット DB
-│   │   │   ├── system.rs       # システム情報 (ディスク情報等)
+│   │   │   ├── system.rs       # ドライブ (ボリューム) ごとの容量。ホームのストレージ・整理画面のドライブ別
 │   │   │   ├── settings.rs     # アプリ設定・パス検出
 │   │   │   ├── utils.rs        # 検証ユーティリティ
 │   │   │   └── mod.rs
 │   │   ├── db/                 # SQLite スキーマ・クエリ
 │   │   │   ├── mod.rs
-│   │   │   ├── schema.rs       # テーブル定義・インデックス
-│   │   │   └── migrations.rs   # スキーママイグレーション
+│   │   │   ├── schema.rs       # 今の版のテーブル・インデックス (user_version で版を持つ)
+│   │   │   └── migrations.rs   # 古い版の DB を今のスキーマに書き換える
 │   │   ├── ai/                 # AI タグ推論エンジン
 │   │   │   ├── mod.rs
 │   │   │   ├── wd_tagger.rs    # WD ViT Tagger v3
@@ -102,29 +113,81 @@ chuck-snap-stack/
 ### SQLite スキーマ
 
 ```sql
--- メディアファイル情報 (動画・音声・画像)
+-- メディアファイル情報 (動画・音声・画像・リンク)。ファイルそのものとユーザーが付けた情報だけを持つ
 CREATE TABLE videos (
-  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-  path                TEXT NOT NULL UNIQUE,
-  title               TEXT,
-  duration            REAL,
-  thumbnail           TEXT,
-  watched_at          TEXT,
-  progress            REAL DEFAULT 0,        -- 再生位置 (秒)
-  rating              INTEGER DEFAULT 0,
-  created_at          TEXT DEFAULT CURRENT_TIMESTAMP,
-  category_id         INTEGER REFERENCES categories(id),
-  has_audio           INTEGER,
-  watch_count         INTEGER DEFAULT 0,
-  media_type          TEXT DEFAULT 'video',  -- 'video' | 'audio' | 'image'
-  source_url          TEXT,
-  status              TEXT,                  -- 'active' | 'inbox' | 'missing'
-  source_type         TEXT,                  -- 'local' | 'download'
-  ai_tag_suggestions  TEXT,                  -- JSON (AI 提案タグ)
-  ai_new_suggestions  TEXT,                  -- JSON (未マッチの新規提案)
-  ai_analyzed_at      TEXT,
-  phash               TEXT,                  -- 知覚的ハッシュ (重複検出用)
-  last_viewed_at      TEXT                   -- 最終視聴日時
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  path           TEXT NOT NULL UNIQUE,
+  title          TEXT,
+  duration       REAL,
+  thumbnail      TEXT,
+  watched_at     TEXT,
+  progress       REAL NOT NULL DEFAULT 0,          -- 再生位置 (秒)
+  rating         INTEGER NOT NULL DEFAULT 0,
+  created_at     TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  category_id    INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+  has_audio      INTEGER,
+  watch_count    INTEGER NOT NULL DEFAULT 0,
+  media_type     TEXT NOT NULL DEFAULT 'video',    -- 'video' | 'audio' | 'image' | 'link' (CHECK)
+  source_url     TEXT,
+  status         TEXT NOT NULL DEFAULT 'inbox',    -- 'inbox' (新着) | 'active' | 'missing' (CHECK)
+  source_type    TEXT,                             -- 'import' | 'download' | 'dragdrop' | 'watcher' | 'link'
+  last_viewed_at TEXT,                             -- 最終視聴日時
+  file_size      INTEGER,                          -- ファイルサイズ (bytes, ソート用キャッシュ)
+  group_id       INTEGER REFERENCES media_groups(id) ON DELETE SET NULL,
+  group_position INTEGER                           -- グループ内の並び順
+);
+
+-- ↓ 計算し直せる解析結果のキャッシュ (video_id が主キー・ON DELETE CASCADE。行が無い = まだ調べていない)
+
+-- 知覚的ハッシュ (重複検出用。u64 の 10 進文字列)
+CREATE TABLE media_phash (video_id INTEGER PRIMARY KEY, phash TEXT NOT NULL);
+
+-- 無音の音声トラック
+CREATE TABLE media_silent_audio (
+  video_id INTEGER PRIMARY KEY,
+  silence  TEXT NOT NULL,           -- 'none' | 'partial' | 'all'
+  streams  TEXT,                    -- 無音のトラックの番号 (ffprobe の index、カンマ区切り)
+  bytes    INTEGER,                 -- 無音のトラックの容量の見込み (外すと空く)
+  sampled  INTEGER NOT NULL DEFAULT 0  -- 1 = 数か所を読んだだけの簡易判定 (外す前に全体を読んで確かめる)
+);
+
+-- 重複の比較用の抜き出しのハッシュ
+CREATE TABLE media_content_digest (
+  video_id   INTEGER PRIMARY KEY,
+  digest_key TEXT NOT NULL,         -- 計算したときの「サイズ:更新日時(ns)」。変わったら計算し直す
+  digest     TEXT NOT NULL          -- hex
+);
+
+-- グループ (シリーズ・同じ内容の別パターン)。ライブラリでは代表の 1 件にまとめて表示できる
+CREATE TABLE media_groups (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  name           TEXT NOT NULL,
+  kind           TEXT NOT NULL DEFAULT 'variants', -- 'variants' | 'series'
+  cover_video_id INTEGER REFERENCES videos(id) ON DELETE SET NULL, -- 代表 (NULL = 並び順で最初)
+  created_at     TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ffprobe で調べた映像の情報。整理画面の高ビットレートで減る割合の見積もりに使う
+CREATE TABLE media_probe (
+  video_id      INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+  probe_key     TEXT NOT NULL,   -- 調べたときの「サイズ:更新日時(ns)」。サイズが videos.file_size と違えば調べ直す
+  video_codec   TEXT,
+  width         INTEGER,
+  height        INTEGER,
+  fps           REAL,
+  video_bitrate INTEGER,         -- 映像だけ (bps)
+  probed_at     TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 再エンコード (AV1 / HEVC) しても十分に小さくならず、変換後のファイルを破棄した動画。整理画面の高ビットレートの一覧から外す
+CREATE TABLE media_transcode_discarded (
+  video_id     INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  mode         TEXT NOT NULL,    -- 'av1' | 'hevc' (CHECK)
+  file_key     TEXT NOT NULL,    -- 変換したときの元ファイルの「サイズ:更新日時(ns)」。サイズが videos.file_size と違えば使わない
+  input_bytes  INTEGER NOT NULL,
+  output_bytes INTEGER NOT NULL,
+  created_at   TEXT DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (video_id, mode)
 );
 
 -- カテゴリ (階層構造対応)
@@ -194,6 +257,22 @@ CREATE TABLE settings (
 );
 ```
 
+## UI 構成 (Radix UI + Native CSS + Lucide + Motion)
+
+- デザインは「カジュアル」テーマ: 暖色寄りのニュートラル + ぶどう色 (violet) のアクセント、大きめの角丸、丸ゴシック (SF Rounded / ヒラギノ丸ゴ)、色付き背景の上に角丸パネルを並べるレイアウト
+- `src/styles/reset.css` — 最小リセット (Tailwind v4 の preflight が元)。全要素 margin / padding 0・`border: 0 solid`、見出しは大きさを継承、リストは記号なし、画像は block、ボタン・入力欄はフォントと色を継承。モジュールはこの初期値を前提に書く
+- `src/styles/tokens.css` — デザイントークン (`--color-*`, `--space-*`, `--radius-*` 等)。色は `light-dark()` で定義し、`color-scheme` で明暗が決まる
+- ダークモード: 設定 `theme` (light / dark / auto、既定 auto = OS 追従)。`src/lib/theme.ts` が `<html class="light|dark">` を付け、`useTheme` が設定変更・OS の外観変更に追従する。起動時は `main.tsx` の `initTheme()` がキャッシュ (localStorage) から即適用してちらつきを防ぐ。ネイティブのタイトルバーも `setTheme` で合わせる (capability `core:window:allow-set-theme`)。切替は View Transitions でクロスフェード
+- `src/components/ui/` — 共通プリミティブ。Radix ベース: Button, Dialog, ConfirmDialog, DropdownMenu, ContextMenu, Select, Tooltip, Popover, Tabs, SegmentedControl (ToggleGroup), Switch, Checkbox, RadioGroup, Slider, ScrollArea。Radix に無いもの: Input (ネイティブ input をトークンで装飾)。`import { Button } from "../ui"`
+- ボタン・入力・選択は生の `<button>` / `<input>` / `<select>` を書かず ui の部品を使う (一覧の行・色見本・星評価・タグチップなど、ボタンの見た目でないクリック要素は例外)
+- `src/components/Layout/` — アプリシェル・3 ペインレイアウト (ThreePaneLayout, PaneResizer, Pagination 等)
+- コンポーネントのスタイルは隣接する `*.module.css` に `@layer ui { … }` で書き、値はトークンを使う。状態は `data-*` 属性 (Radix の `data-state` 等) でスタイルする
+- レイヤー順序は `base, tokens, ui` (`src/index.css`)。`index.css` は `main.tsx` で最初に import すること (レイヤー順序を最初に確定させるため)
+- アニメーションは `src/components/ui/motion.ts` のプリセットを使う。`prefers-reduced-motion` は `<MotionConfig reducedMotion="user">` で一括対応
+  - hover / focus の色変化は CSS transition、出現・消滅・移動・サイズ変化は Motion
+  - 条件付き表示は `AnimatePresence`。高さの開閉は `<Collapse>`、ストアの値が消えても退場中に中身を保つには `useFrozenWhileExiting` (`src/components/ui/presence.tsx`)
+- ユーティリティクラスは無い。`className` にはモジュールのクラスだけを渡し、色は `tokens.css` のセマンティックトークン (`--color-*`) を使う。常に暗い面 (再生バーなど) は `color-scheme: dark` を付けると配下のトークンもダーク配色になる
+
 ## 開発コマンド
 
 ```bash
@@ -244,7 +323,7 @@ pub async fn command_name(
 .invoke_handler(tauri::generate_handler![
     commands::mpv::play,
     commands::library::scan_directory,
-    // ...他 137 個のコマンド
+    // ...他 144 個のコマンド
 ])
 ```
 
@@ -287,6 +366,7 @@ const result = await invoke<ReturnType>('command_name', { param: 'value' });
 |---|---|---|
 | `download://progress` | `{percent, downloaded, total, filename, speed}` | HTTP ダウンロード進捗 |
 | `transcode://progress` | `{percent, filename}` | トランスコード進捗 |
+| `transcode://held` | `boolean` | 再生中のため変換を止めている (設定「再生中の変換」が「止める」のとき) |
 | `ytdlp://progress` | `{percent, filename, status}` | yt-dlp ダウンロード進捗 |
 | `thumbnail://progress` | `{current, total}` | サムネイル生成進捗 |
 | `phash://progress` | `{current, total}` | pHash 計算進捗 |
@@ -326,8 +406,18 @@ unlisten();
 - IPC ソケットパスは一時ディレクトリに作成し、アプリ終了時に削除する
 - 大量のメディアファイルスキャンは `tokio::task::spawn_blocking` でブロッキング I/O を処理
 - CPU 負荷の高い処理 (transcode) も `spawn_blocking` を使う
-- サムネイルは WebP 形式で生成 (ffmpeg 使用)。`start_web_server` で組み込み HTTP サーバー (axum) を起動してフロントエンドへ配信する
-- pHash (知覚的ハッシュ) で重複メディアを検出。`db_compute_video_phash` → `db_find_similar_videos` の流れ
+- 変換の ffmpeg は `utils::background_std_command` (macOS は `taskpolicy -c utility`) で優先度を下げて起動する。mpv は `--hwdec=auto-safe`。再生中の扱いは設定 `transcode_during_playback` (continue / throttle / pause、既定 continue) で、mpv の pause と idle-active から決めた「再生中」(`mpv::playing_flag`) を `transcode_playback::PlaybackGovernor` が見て ffmpeg に SIGSTOP / SIGCONT を送る (Unix のみ)
+- AV1 変換は SVT-AV1 (`libsvtav1`) を優先し、無い ffmpeg (evermeet.cx の Intel Mac 向けビルドなど) では libaom (`libaom-av1`) で代わりにする。使えるエンコーダーは `ffmpeg -encoders` で調べる
+- HEVC 変換 (`hevc_videotoolbox`) は Intel Mac で画質指定 `-q:v` が使えないためビットレート指定にしている。8 ビット入力は `-pix_fmt nv12` を明示しないと失敗する。libopus は `5.1(side)` 等の配置を受け付けないので `aformat` で並べ替える
+- サムネイルは WebP 形式で生成 (ffmpeg 使用、`webp_thumb::ffmpeg_to_webp` を通す)。WebP の書き出しには libwebp 入りの ffmpeg が要るが、Homebrew の `ffmpeg` など libwebp なしの配布もあるため、書けない ffmpeg では PNG で取り出して `webp` クレートで非可逆 WebP にする。`start_web_server` で組み込み HTTP サーバー (axum) を起動してフロントエンドへ配信する
+- pHash (知覚的ハッシュ) で重複メディアを検出。`db_compute_video_phash` (`media_phash` に保存) → `db_find_similar_videos` の流れ
+- 計算し直せる解析結果のキャッシュを新しく持つときは、`videos` に列を足さず別テーブル (`media_probe` / `media_phash` のように video_id を主キー・ON DELETE CASCADE) にする
+- スキーマは `db/schema.rs` の `TABLES` / `INDEXES` が今の版のすべて。版は `PRAGMA user_version` (`SCHEMA_VERSION`) で持ち、変えるときは版を上げて `db/migrations.rs` の `migrate` に前の版からの書き換えを足す
+- 動画を消すときは `db_videos::delete_videos` (タグ付け・プレイリスト・キャッシュは CASCADE で消える。手で消さない)。複数の文を書くときは `conn.unchecked_transaction()` でトランザクションにする (`BEGIN` を手で書かない)
+- `Video` を読むときは `db_videos::VIDEO_COLUMNS` / `query_videos` を使う
+- 新着は `videos.status = 'inbox'`。ライブラリのカードに NEW の印、絞り込みの「新着」、ホームの件数で見せる。詳細を開いた (`db_update_last_viewed`)・再生した (`db_increment_watch_count`) ときに外れる。フォルダを登録したときの一括取り込み (`db_scan_and_import`) は新着にせず、再スキャン・監視・ダウンロード・ドラッグ＆ドロップで入ったものを新着にする
+- 整理画面の高ビットレートは、AV1 にしたときに減る割合の見積もり (`media_probe::estimate_av1_saving`、解像度・fps・コーデック・ビットレートからの目安) の大きい順に並べる。もとから AV1 の動画と、再エンコードしても縮まず破棄した動画 (`media_transcode_discarded`) は出さない
+- 整理画面の確認 (映像の情報・pHash・無音の簡易判定) は `useBackgroundChecks` が何もしていないときに裏で進める (設定 `background_checks`、既定 on)。急がない ffmpeg は `utils::background_command` で起動し、macOS では `taskpolicy -c utility` で優先度を下げる
 - AI タグ提案は tract-onnx で ONNX モデルを実行 (WD ViT Tagger v3)。モデルは `download_ai_model` でダウンロード
 - rusqlite を直接使用 (tauri-plugin-sql は不使用)。SQL インジェクション対策でプリペアドステートメントを使う
 - ダウンロード URL は SSRF 対策でバリデーション済み (プライベート IP・localhost・mDNS ブロック)
