@@ -157,7 +157,6 @@ function run(cmd, cmdArgs, opts = {}) {
 /** NuGet パッケージ (zip) をダウンロードして展開し、展開先を返す */
 async function downloadPackage(tmpDir) {
   const url = `https://api.nuget.org/v3-flatcontainer/${NUGET_ID}/${version}/${NUGET_ID}.${version}.nupkg`;
-  // Expand-Archive は拡張子が .zip でないと受け付けない
   const archivePath = join(tmpDir, `${NUGET_ID}.${version}.zip`);
   await downloadFile(url, archivePath);
 
@@ -165,11 +164,10 @@ async function downloadPackage(tmpDir) {
   const extractedDir = join(tmpDir, 'pkg');
   mkdirSync(extractedDir, { recursive: true });
   if (process.platform === 'win32') {
-    await run('powershell', [
-      '-NoProfile',
-      '-Command',
-      `Expand-Archive -LiteralPath '${archivePath}' -DestinationPath '${extractedDir}' -Force`,
-    ]);
+    // Expand-Archive は nupkg の展開で失敗する (ExtractToDirectory の overload エラー)。
+    // Windows 標準の bsdtar は zip を読める。PATH の先頭にある Git の GNU tar は zip を読めないので、パスを指定する
+    const tar = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
+    await run(tar, ['-xf', archivePath, '-C', extractedDir, 'runtimes/*']);
   } else {
     await run('unzip', ['-q', '-o', archivePath, 'runtimes/*', '-d', extractedDir]);
   }
