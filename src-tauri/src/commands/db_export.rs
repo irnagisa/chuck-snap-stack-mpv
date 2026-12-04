@@ -174,10 +174,10 @@ pub async fn db_import_backup(
                 "INSERT OR IGNORE INTO videos
                   (id, path, title, duration, thumbnail, watched_at, progress, rating,
                    category_id, has_audio, watch_count, created_at, group_id, group_position,
-                   media_type, status, source_url, source_type)
+                   media_type, status, source_url, source_type, volume_offset)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,COALESCE(?12,CURRENT_TIMESTAMP),
                          (SELECT id FROM media_groups WHERE id = ?13),?14,
-                         COALESCE(?15,'video'),COALESCE(?16,'active'),?17,?18)",
+                         COALESCE(?15,'video'),COALESCE(?16,'active'),?17,?18,?19)",
                 rusqlite::params![
                     row.get("id").and_then(|v| v.as_i64()),
                     row.get("path").and_then(|v| v.as_str()),
@@ -197,6 +197,7 @@ pub async fn db_import_backup(
                     row.get("status").and_then(|v| v.as_str()),
                     row.get("source_url").and_then(|v| v.as_str()),
                     row.get("source_type").and_then(|v| v.as_str()),
+                    row.get("volume_offset").and_then(|v| v.as_f64()).map(super::loudness::clamp_offset).unwrap_or(0.0),
                 ],
             ).map_err(|e| e.to_string())?;
         }

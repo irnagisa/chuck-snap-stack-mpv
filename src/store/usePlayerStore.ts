@@ -154,7 +154,7 @@ function initListeners(
 }
 
 async function invokePlay(video: Video) {
-  await invoke('play', { path: video.path }).catch((e: unknown) => {
+  await invoke('play', { path: video.path, videoId: video.id }).catch((e: unknown) => {
     console.error('play failed:', e);
     throw e;
   });

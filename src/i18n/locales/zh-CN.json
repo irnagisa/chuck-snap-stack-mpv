@@ -219,7 +219,14 @@
     "transcodeDuringPlaybackDesc": "转换与播放同时进行时如何分配 CPU。“减速”只在一半时间内进行转换，“暂停”在播放期间停止转换（暂停播放后继续）",
     "transcodeDuringPlaybackContinue": "照常",
     "transcodeDuringPlaybackThrottle": "减速",
-    "transcodeDuringPlaybackPause": "暂停"
+    "transcodeDuringPlaybackPause": "暂停",
+    "normalizeLoudness": "统一各视频的音量",
+    "normalizeLoudnessDesc": "预先测量每个视频的响度，播放时调高较小的视频、调低较大的视频。视频内部的音量起伏保持不变。尚未测量的视频会在开始播放时测量",
+    "loudnessLevel": "目标音量",
+    "loudnessLevelDesc": "“较大”会更大幅度地调高安静的视频（由限幅器防止爆音）",
+    "loudnessLevelQuiet": "较小",
+    "loudnessLevelNormal": "标准",
+    "loudnessLevelLoud": "较大"
   },
   "keybindings": {
     "pause": "播放/暂停",
@@ -1061,5 +1068,19 @@
     "running": "{{count}} 个进行中",
     "finished": "有已结束的任务",
     "failed": "有失败的任务"
+  },
+  "volume": {
+    "offset": "此视频的音量校正",
+    "adjustThis": "此视频的音量",
+    "reset": "将校正恢复为 0",
+    "measured": "测得响度 {{lufs}} LUFS → 自动 {{gain}}",
+    "notMeasured": "尚未测量音量。",
+    "measure": "立即测量",
+    "measuring": "正在测量…",
+    "noSound": "没有声音，不进行自动调整",
+    "normalizeOff": "“统一音量”已关闭，仅应用手动校正",
+    "total": "播放时应用 {{gain}}",
+    "saveError": "无法保存音量校正：{{error}}",
+    "measureError": "无法测量音量：{{error}}"
   }
 }

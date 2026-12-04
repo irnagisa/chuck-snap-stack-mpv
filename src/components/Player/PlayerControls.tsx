@@ -6,9 +6,10 @@ import { useModalStore } from '../../store/useModalStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { invoke } from '@tauri-apps/api/core';
 import { formatTime } from '../../utils/time';
-import { Select, Button, Slider, cx } from '../ui';
+import { Select, Button, Slider, Popover, cx } from '../ui';
+import { VolumeAdjust } from '../common/VolumeAdjust';
 import styles from './PlayerControls.module.css';
-import { Camera, ListVideo, Pause, PictureInPicture2, Play, Repeat, Shuffle, SkipBack, SkipForward, Square, X } from "lucide-react";
+import { Camera, ListVideo, Pause, Volume2, PictureInPicture2, Play, Repeat, Shuffle, SkipBack, SkipForward, Square, X } from "lucide-react";
 
 const SPEED_OPTIONS = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
@@ -275,6 +276,23 @@ export function PlayerControls() {
         >
           <Repeat aria-hidden />
         </Button>
+
+        {/* この動画の音量の補正 */}
+        <Popover.Root>
+          <Popover.Trigger asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              title={t('volume.adjustThis')}
+              aria-label={t('volume.adjustThis')}
+            >
+              <Volume2 aria-hidden />
+            </Button>
+          </Popover.Trigger>
+          <Popover.Content side="top" align="end" className={styles.volumePopover}>
+            <VolumeAdjust videoId={currentVideo.id} />
+          </Popover.Content>
+        </Popover.Root>
 
         {/* スクリーンショット */}
         <Button
