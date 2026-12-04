@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { memo, useState, useMemo, useDeferredValue } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useTagStore, buildCategoryTree, flattenCategoryTree, getCategoryPath, type CategoryNode } from '../../store/useTagStore';
 import { useLibraryStore } from '../../store/useLibraryStore';
@@ -7,6 +7,7 @@ import { ChevronRight, Search } from "lucide-react";
 import { toast } from '../../store/useToastStore';
 import { Button, Dialog, Input, RadioGroup, RadioGroupItem, useDialogClose } from "../ui";
 import styles from "./LibraryModal.module.css";
+import type { Category } from '../../types';
 
 interface Props {
   videoIds: number[];
@@ -67,6 +68,23 @@ function TreeNode({ node, depth, collapsedIds, onToggleCollapse }: TreeNodeProps
   );
 }
 
+/** 検索で絞り込んだカテゴリ (階層は字下げで見せる)。memo して、打鍵では描き直さず絞り込みが変わったときだけ描く */
+const FilteredOptions = memo(function FilteredOptions({ items }: {
+  items: { category: Category; depth: number }[];
+}) {
+  return items.map(({ category: cat, depth }) => (
+    <label
+      key={cat.id}
+      className={styles.option}
+      style={{ paddingInlineStart: `calc(${4 + depth * 14}px + 1.5rem)` }}
+    >
+      <RadioGroupItem value={String(cat.id)} />
+      <span className={styles.dot} style={{ backgroundColor: cat.color }} />
+      <span className={styles.optionText}>{cat.name}</span>
+    </label>
+  ));
+});
+
 export function BulkCategoryModal({ videoIds, onClose, onDone }: Props) {
   const { t } = useTranslation();
   const { categories, setCategoryMultiple } = useTagStore();
@@ -83,11 +101,13 @@ export function BulkCategoryModal({ videoIds, onClose, onDone }: Props) {
   const tree = useMemo(() => buildCategoryTree(categories), [categories]);
   const flatAll = useMemo(() => flattenCategoryTree(tree), [tree]);
 
+  // 絞り込みと一覧の描画は入力より後回しにして、カテゴリが多くても打鍵が詰まらないようにする
+  const deferredSearch = useDeferredValue(search);
   const filteredFlat = useMemo(() => {
-    if (!search) return null;
-    const q = search.toLowerCase();
+    if (!deferredSearch) return null;
+    const q = deferredSearch.toLowerCase();
     return flatAll.filter(({ category }) => category.name.toLowerCase().includes(q));
-  }, [flatAll, search]);
+  }, [flatAll, deferredSearch]);
 
   const toggleCollapse = (id: number) => {
     setCollapsedIds((prev) => {
@@ -180,17 +200,7 @@ export function BulkCategoryModal({ videoIds, onClose, onDone }: Props) {
             filteredFlat.length === 0 ? (
               <p className={styles.note}>{t('detail.noCategoryOptions')}</p>
             ) : (
-              filteredFlat.map(({ category: cat, depth }) => (
-                <label
-                  key={cat.id}
-                  className={styles.option}
-                  style={{ paddingInlineStart: `calc(${4 + depth * 14}px + 1.5rem)` }}
-                >
-                  <RadioGroupItem value={String(cat.id)} />
-                  <span className={styles.dot} style={{ backgroundColor: cat.color }} />
-                  <span className={styles.optionText}>{cat.name}</span>
-                </label>
-              ))
+              <FilteredOptions items={filteredFlat} />
             )
           ) : (
             tree.map((node) => (
