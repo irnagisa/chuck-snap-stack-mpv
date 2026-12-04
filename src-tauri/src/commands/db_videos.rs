@@ -475,7 +475,7 @@ pub async fn db_fetch_videos(
 
     let videos = query_videos(
         &conn,
-        &format!("FROM {source} ORDER BY {sort_col} {dir} LIMIT ? OFFSET ?"),
+        &format!("FROM {source} ORDER BY {sort_col} {dir}, v.id {dir} LIMIT ? OFFSET ?"),
         rusqlite::params_from_iter(all_params.iter()),
     )
     .map_err(|e| e.to_string())?;
@@ -535,7 +535,7 @@ pub async fn db_fetch_all_for_shuffle(
 
     query_videos(
         &conn,
-        &format!("FROM {source} ORDER BY {sort_col} {dir}"),
+        &format!("FROM {source} ORDER BY {sort_col} {dir}, v.id {dir}"),
         rusqlite::params_from_iter(params.iter()),
     )
     .map_err(|e| e.to_string())
@@ -1212,7 +1212,7 @@ pub async fn db_find_video_page(
     // ウィンドウ関数 ROW_NUMBER() でフィルタ済み結果内の行番号を取得
     let sql = format!(
         "WITH ranked AS (
-           SELECT v.id, ROW_NUMBER() OVER (ORDER BY {sort_col} {dir}) AS rn
+           SELECT v.id, ROW_NUMBER() OVER (ORDER BY {sort_col} {dir}, v.id {dir}) AS rn
            FROM {source}
          )
          SELECT rn FROM ranked WHERE id = ?",
