@@ -302,7 +302,19 @@ function App() {
   const handlePlay = useCallback(
     (v: Video) => {
       if (v.media_type === "image") { setViewingImage(v); return; }
-      playWithQueue(videos, videos.findIndex((x) => x.id === v.id));
+      // キューは表示中のページ (100 件) だけでなく、今の絞り込み・並び順の全件で作る。
+      // ページの最後まで再生したら次のページの動画へ進めるように
+      const start = async () => {
+        let all: Video[] = videos;
+        try {
+          const fetched = await useLibraryStore.getState().fetchAllForShuffle();
+          if (fetched.some((x) => x.id === v.id)) all = fetched;
+        } catch (e) {
+          console.error("[handlePlay] 全件の取得に失敗、表示中のページで再生:", e);
+        }
+        await playWithQueue(all, all.findIndex((x) => x.id === v.id));
+      };
+      start().catch(console.error);
     },
     [videos, playWithQueue]
   );
