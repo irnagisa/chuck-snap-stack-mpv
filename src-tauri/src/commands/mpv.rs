@@ -7,8 +7,22 @@ use std::{
         atomic::{AtomicBool, AtomicU32, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+/// mpv を起動してから IPC ソケットができるまで待つ長さ。重い処理の最中は起動に数秒かかる
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+/// IPC の接続が切れても mpv が動いていれば繋ぎ直す。短い間に切れ続けたらこの回数で諦める
+const RECONNECT_ATTEMPTS: u32 = 5;
+/// 1 回の繋ぎ直しで接続を試し続ける長さ
+const RECONNECT_WINDOW: Duration = Duration::from_secs(5);
+/// これより長く繋がっていた接続が切れたときは、繋ぎ直しの残り回数を元に戻す
+const STABLE_CONNECTION: Duration = Duration::from_secs(30);
+/// 送信が詰まったときに諦めるまでの長さ (mpv が固まっていても呼び出し側を止め続けない)
+#[cfg_attr(not(unix), allow(dead_code))]
+const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
+/// 送信に失敗したとき、繋ぎ直した新しい接続ができるのを待つ長さ
+const RESEND_WAIT: Duration = Duration::from_secs(2);
 
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
@@ -122,6 +136,19 @@ fn connect_ipc() -> Result<IpcStream, String> {
         .map_err(|e| format!("IPC 接続失敗: {e}"))
 }
 
+/// 接続できるまで `timeout` の間だけ試し直す。
+/// ソケットのファイルができてから mpv が接続を受け付けるまでの間や、重くて応答が遅れたときに 1 回で諦めない
+fn connect_ipc_retry(timeout: Duration) -> Result<IpcStream, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match connect_ipc() {
+            Ok(stream) => return Ok(stream),
+            Err(e) if Instant::now() >= deadline => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
 // ----- 共有状態 -----
 
 pub struct MpvState {
@@ -161,6 +188,39 @@ fn send_cmd(writer: &Arc<Mutex<IpcStream>>, cmd: Value) -> Result<(), String> {
     let mut w = writer.lock().map_err(|e| e.to_string())?;
     let msg = cmd.to_string() + "\n";
     w.write_all(msg.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// 今の接続へコマンドを送る。送れなかったときは、リーダーが繋ぎ直して新しい接続に替わるのを
+/// 少し待って 1 度だけ送り直す (重い処理で接続が一度切れても操作を失わない)
+async fn send_to_mpv(state: &SharedMpvState, cmd: Value) -> Result<(), String> {
+    let current = |state: &SharedMpvState| -> Result<Option<Arc<Mutex<IpcStream>>>, String> {
+        Ok(state.lock().map_err(|e| e.to_string())?.writer.clone())
+    };
+    let writer = current(state)?.ok_or("mpv が起動していません")?;
+    let err = match send_cmd(&writer, cmd.clone()) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
+    log::warn!("[send] 送信失敗 ({err}) → 繋ぎ直しを待って送り直す");
+    let deadline = Instant::now() + RESEND_WAIT;
+    while Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        match current(state)? {
+            Some(w) if !Arc::ptr_eq(&w, &writer) => return send_cmd(&w, cmd),
+            Some(_) => {}
+            None => break,
+        }
+    }
+    Err(err)
+}
+
+/// mpv のプロセスがまだ動いているか
+fn process_alive(state: &SharedMpvState) -> bool {
+    state
+        .lock()
+        .ok()
+        .and_then(|mut s| s.process.as_mut().map(|c| matches!(c.try_wait(), Ok(None))))
+        .unwrap_or(false)
 }
 
 /// 一時接続でコマンドを送信しレスポンスを読む（一回限りの問い合わせ用）。
@@ -220,7 +280,26 @@ fn connect_and_start_reader(
     current_gen: u32,
     app: tauri::AppHandle,
 ) -> Result<Arc<Mutex<IpcStream>>, String> {
-    let stream = connect_ipc()?;
+    let stream = connect_ipc_retry(Duration::from_secs(3))?;
+    start_reader(stream, state, gen_counter, current_gen, app, RECONNECT_ATTEMPTS)
+}
+
+/// 繋いだ接続でプロパティを購読し、リーダースレッドを起動して送信用のライタを返す。
+/// `reconnects_left` は接続が切れたときに繋ぎ直してよい残り回数
+fn start_reader(
+    stream: IpcStream,
+    state: SharedMpvState,
+    gen_counter: Arc<AtomicU32>,
+    current_gen: u32,
+    app: tauri::AppHandle,
+    reconnects_left: u32,
+) -> Result<Arc<Mutex<IpcStream>>, String> {
+    // 送信が詰まっても呼び出し側 (Tauri コマンド) を止め続けない。
+    // SO_SNDTIMEO は送信にだけ効くので、同じソケットを読むリーダーには影響しない
+    #[cfg(unix)]
+    stream
+        .set_write_timeout(Some(WRITE_TIMEOUT))
+        .map_err(|e| e.to_string())?;
     let read_stream = stream.try_clone().map_err(|e| e.to_string())?;
     let writer = Arc::new(Mutex::new(stream));
     let playing = Arc::clone(&state.lock().map_err(|e| e.to_string())?.playing);
@@ -243,6 +322,7 @@ fn connect_and_start_reader(
 
     // リーダースレッド: mpv からのイベント行を受信して Tauri イベントに変換する
     std::thread::spawn(move || {
+        let connected_at = Instant::now();
         let mut reader = BufReader::new(read_stream);
         // playback-time は ~200ms に1回だけ emit してスロットリング
         let mut last_playback_emit_ms: u64 = 0;
@@ -256,65 +336,19 @@ fn connect_and_start_reader(
             }
         };
         loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
+            // 行はバイト列で読む。read_line は UTF-8 でない行 (ファイル名など) をエラーにし、
+            // それを切断と取り違えてしまう
+            let mut line = Vec::new();
+            match reader.read_until(b'\n', &mut line) {
                 Ok(0) => {
-                    // EOF: mpv プロセスが終了した
                     log::debug!("[reader gen={current_gen}] EOF 受信");
-                    set_playing(true, true);
-                    let is_current = gen_counter.load(Ordering::Acquire) == current_gen;
-                    if is_current {
-                        // ソケット参照をクリアし、ゾンビプロセス回収はバックグラウンドへ
-                        let child_opt = state.lock().ok().and_then(|mut s| {
-                            s.writer = None;
-                            s.process.take()
-                        });
-                        if let Some(mut child) = child_opt {
-                            // child.wait() をバックグラウンドへ逃がし closed 通知をブロックしない
-                            std::thread::spawn(move || { let _ = child.wait(); });
-                        }
-                        // 新しい mpv が起動していなければ closed を即座に送信
-                        let still_current =
-                            gen_counter.load(Ordering::Acquire) == current_gen;
-                        if still_current {
-                            log::debug!("[reader gen={current_gen}] mpv//closed 送信");
-                            #[cfg(unix)]
-                            let _ = std::fs::remove_file(mpv_socket_path());
-                            let _ = app.emit("mpv://closed", ());
-                        } else {
-                            log::debug!("[reader gen={current_gen}] generation 変化 → closed をスキップ");
-                        }
-                    } else {
-                        log::debug!("[reader gen={current_gen}] is_current=false → スキップ");
-                    }
-                    return;
+                    break;
                 }
                 Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) => {
-                    // I/O エラー (ECONNRESET 等): EOF と同様にクリーンアップして終了する
-                    log::debug!("[reader gen={current_gen}] read error: {e} → cleanup");
-                    set_playing(true, true);
-                    let is_current = gen_counter.load(Ordering::Acquire) == current_gen;
-                    if is_current {
-                        let child_opt = state.lock().ok().and_then(|mut s| {
-                            s.writer = None;
-                            s.process.take()
-                        });
-                        if let Some(mut child) = child_opt {
-                            std::thread::spawn(move || {
-                                let _ = child.kill();
-                                let _ = child.wait();
-                            });
-                        }
-                        let still_current = gen_counter.load(Ordering::Acquire) == current_gen;
-                        if still_current {
-                            log::debug!("[reader gen={current_gen}] error → mpv//closed 送信");
-                            #[cfg(unix)]
-                            let _ = std::fs::remove_file(mpv_socket_path());
-                            let _ = app.emit("mpv://closed", ());
-                        }
-                    }
-                    return;
+                    log::warn!("[reader gen={current_gen}] read error: {e}");
+                    break;
                 }
             }
 
@@ -324,7 +358,7 @@ fn connect_and_start_reader(
                 return;
             }
 
-            let val: Value = match serde_json::from_str(line.trim()) {
+            let val: Value = match serde_json::from_slice(&line) {
                 Ok(v) => v,
                 Err(_) => continue,
             };
@@ -370,9 +404,98 @@ fn connect_and_start_reader(
                 _ => {}
             }
         }
+
+        // 接続が切れた。繋ぎ直すまでは再生していない扱い
+        set_playing(true, true);
+        let reconnects_left = if connected_at.elapsed() >= STABLE_CONNECTION {
+            RECONNECT_ATTEMPTS
+        } else {
+            reconnects_left
+        };
+        on_disconnect(state, gen_counter, current_gen, app, reconnects_left);
     });
 
     Ok(writer_clone)
+}
+
+/// IPC の接続が切れたときの後始末。
+/// mpv がまだ動いていれば (重くて接続が落ちただけなら) 繋ぎ直して、新しいリーダーとライタに替える。
+/// mpv が終わっていたか繋ぎ直せなかったら、プロセスを片付けて `mpv://closed` を送る
+fn on_disconnect(
+    state: SharedMpvState,
+    gen_counter: Arc<AtomicU32>,
+    current_gen: u32,
+    app: tauri::AppHandle,
+    reconnects_left: u32,
+) {
+    let is_current = || gen_counter.load(Ordering::Acquire) == current_gen;
+    if !is_current() {
+        log::debug!("[reader gen={current_gen}] generation 変化 → 後始末をスキップ");
+        return;
+    }
+
+    if reconnects_left > 0 {
+        let deadline = Instant::now() + RECONNECT_WINDOW;
+        while Instant::now() < deadline {
+            // ユーザーが閉じた・別の動画で起動し直したときは何もしない
+            if !is_current() {
+                return;
+            }
+            // mpv が終わっていれば繋ぎ直さない (ウィンドウを閉じた・落ちた)
+            if !process_alive(&state) {
+                break;
+            }
+            if let Ok(stream) = connect_ipc() {
+                match start_reader(
+                    stream,
+                    Arc::clone(&state),
+                    Arc::clone(&gen_counter),
+                    current_gen,
+                    app.clone(),
+                    reconnects_left - 1,
+                ) {
+                    Ok(writer) => {
+                        // 世代の確認とライタの差し替えは同じロックの中で行う (play / quit_mpv と競合させない)
+                        if let Ok(mut s) = state.lock() {
+                            if is_current() {
+                                s.writer = Some(writer);
+                                log::warn!(
+                                    "[reader gen={current_gen}] IPC を繋ぎ直した (残り {} 回)",
+                                    reconnects_left - 1
+                                );
+                            }
+                        }
+                        return;
+                    }
+                    Err(e) => log::warn!("[reader gen={current_gen}] 繋ぎ直し失敗: {e}"),
+                }
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    // 繋ぎ直せなかった: ソケット参照をクリアし、プロセスの回収はバックグラウンドへ
+    let child_opt = state.lock().ok().and_then(|mut s| {
+        if gen_counter.load(Ordering::Acquire) != current_gen {
+            return None;
+        }
+        s.writer = None;
+        s.process.take()
+    });
+    if let Some(mut child) = child_opt {
+        // 動いたままだと操作できない窓が残るので止める (もう終わっていれば kill は何もしない)
+        std::thread::spawn(move || {
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+    }
+    // 新しい mpv が起動していなければ closed を送る
+    if is_current() {
+        log::debug!("[reader gen={current_gen}] mpv://closed 送信");
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(mpv_socket_path());
+        let _ = app.emit("mpv://closed", ());
+    }
 }
 
 // ----- ウィンドウサイズ制約 -----
@@ -440,6 +563,25 @@ fn apply_window_size_constraints(gen_counter: Arc<AtomicU32>, current_gen: u32) 
     }
 }
 
+/// 起動しかけた mpv を止める。操作できない mpv の窓を残さないため
+fn abandon_start(state: &SharedMpvState, current_gen: u32) {
+    let child = state.lock().ok().and_then(|mut s| {
+        if s.generation.load(Ordering::SeqCst) != current_gen {
+            return None;
+        }
+        s.writer = None;
+        s.process.take()
+    });
+    if let Some(mut child) = child {
+        std::thread::spawn(move || {
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+    }
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(mpv_socket_path());
+}
+
 // ----- Tauri コマンド -----
 
 /// 動画を再生する。
@@ -456,13 +598,13 @@ pub async fn play(
 
     // ソケットが存在する（mpv 起動済み）なら永続 writer で loadfile を送信する。
     // send_ipc (新規コネクション) を使うと 2 秒タイムアウト時に正常動作中の mpv を
-    // 誤って再起動してしまう。send_cmd はカーネルバッファへの書き込み成功を確認するため、
-    // ソケットが切断済みなら EPIPE/ECONNRESET を返し再起動フローに進む。
-    let writer_opt = state.lock().map_err(|e| e.to_string())?.writer.clone();
-    if let Some(ref writer) = writer_opt {
+    // 誤って再起動してしまう。送れなかったときは繋ぎ直しを少し待って送り直し、
+    // それでも駄目なら (mpv が終わっている) 再起動フローに進む。
+    let has_writer = state.lock().map_err(|e| e.to_string())?.writer.is_some();
+    if has_writer {
         if ipc_ready() {
             log::debug!("[play] mpv 起動中 → loadfile replace (send_cmd): {path}");
-            match send_cmd(writer, json!({"command": ["loadfile", path, "replace"]})) {
+            match send_to_mpv(state.inner(), json!({"command": ["loadfile", path, "replace"]})).await {
                 Ok(()) => {
                     log::debug!("[play] loadfile 送信成功");
                     return Ok(());
@@ -537,20 +679,32 @@ pub async fn play(
 
     let current_gen = gen_counter.load(Ordering::SeqCst);
 
-    // ソケットが ready になるまで待つ（最大 3 秒）
-    for _ in 0..30 {
+    // ソケットが ready になるまで待つ。重い処理の最中は数秒かかるので長めに待ち、
+    // mpv が途中で終わったらすぐ諦める
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
         tokio::time::sleep(Duration::from_millis(100)).await;
         if ipc_ready() {
             break;
         }
-    }
-    if !ipc_ready() {
-        log::error!("[play] ソケット待機タイムアウト (3秒): mpv が起動しましたがソケットが生成されません");
-        return Err(
-            "mpv が起動しましたが IPC ソケットの準備がタイムアウトしました。\
-             mpv が正しくインストールされているか確認してください。"
-                .to_string(),
-        );
+        // 待っている間に別の動画で起動し直された・閉じられた
+        if gen_counter.load(Ordering::SeqCst) != current_gen {
+            return Err("mpv の起動を中止しました".to_string());
+        }
+        if !process_alive(state.inner()) {
+            abandon_start(state.inner(), current_gen);
+            log::error!("[play] ソケットができる前に mpv が終了しました");
+            return Err("mpv が起動直後に終了しました".to_string());
+        }
+        if Instant::now() >= deadline {
+            abandon_start(state.inner(), current_gen);
+            log::error!("[play] ソケット待機タイムアウト ({STARTUP_TIMEOUT:?})");
+            return Err(
+                "mpv が起動しましたが IPC ソケットの準備がタイムアウトしました。\
+                 mpv が正しくインストールされているか確認してください。"
+                    .to_string(),
+            );
+        }
     }
 
     // IPC 接続・プロパティ購読・リーダースレッド起動
@@ -562,7 +716,14 @@ pub async fn play(
     })
     .await
     .map_err(|e| e.to_string())
-    .and_then(|r| r.map_err(|e| { log::error!("[play] IPC 接続失敗: {e}"); e }))?;
+    .and_then(|r| r.map_err(|e| { log::error!("[play] IPC 接続失敗: {e}"); e }));
+    let writer = match writer {
+        Ok(w) => w,
+        Err(e) => {
+            abandon_start(state.inner(), current_gen);
+            return Err(e);
+        }
+    };
 
     log::debug!("[play] IPC 接続成功 gen={current_gen}");
     state.lock().map_err(|e| e.to_string())?.writer = Some(writer);
@@ -578,25 +739,13 @@ pub async fn play(
 /// 一時停止 / 再開をトグルする。
 #[tauri::command]
 pub async fn pause_resume(state: tauri::State<'_, SharedMpvState>) -> Result<(), String> {
-    let writer = state
-        .lock()
-        .map_err(|e| e.to_string())?
-        .writer
-        .clone()
-        .ok_or("mpv が起動していません")?;
-    send_cmd(&writer, json!({"command": ["cycle", "pause"]}))
+    send_to_mpv(state.inner(), json!({"command": ["cycle", "pause"]})).await
 }
 
 /// 再生位置を指定秒数に移動する。
 #[tauri::command]
 pub async fn seek(state: tauri::State<'_, SharedMpvState>, seconds: f64) -> Result<(), String> {
-    let writer = state
-        .lock()
-        .map_err(|e| e.to_string())?
-        .writer
-        .clone()
-        .ok_or("mpv が起動していません")?;
-    send_cmd(&writer, json!({"command": ["set_property", "playback-time", seconds]}))
+    send_to_mpv(state.inner(), json!({"command": ["set_property", "playback-time", seconds]})).await
 }
 
 /// 現在の再生位置（秒）を返す（デバッグ・フォールバック用）。
@@ -622,13 +771,7 @@ pub async fn relative_seek(
     state: tauri::State<'_, SharedMpvState>,
     seconds: f64,
 ) -> Result<(), String> {
-    let writer = state
-        .lock()
-        .map_err(|e| e.to_string())?
-        .writer
-        .clone()
-        .ok_or("mpv が起動していません")?;
-    send_cmd(&writer, json!({"command": ["seek", seconds, "relative"]}))
+    send_to_mpv(state.inner(), json!({"command": ["seek", seconds, "relative"]})).await
 }
 
 /// 音量を delta 分だけ増減する。
@@ -637,13 +780,7 @@ pub async fn adjust_volume(
     state: tauri::State<'_, SharedMpvState>,
     delta: f64,
 ) -> Result<(), String> {
-    let writer = state
-        .lock()
-        .map_err(|e| e.to_string())?
-        .writer
-        .clone()
-        .ok_or("mpv が起動していません")?;
-    send_cmd(&writer, json!({"command": ["add", "volume", delta]}))
+    send_to_mpv(state.inner(), json!({"command": ["add", "volume", delta]})).await
 }
 
 /// フルスクリーンをトグルする。
@@ -651,13 +788,7 @@ pub async fn adjust_volume(
 pub async fn toggle_fullscreen(
     state: tauri::State<'_, SharedMpvState>,
 ) -> Result<(), String> {
-    let writer = state
-        .lock()
-        .map_err(|e| e.to_string())?
-        .writer
-        .clone()
-        .ok_or("mpv が起動していません")?;
-    send_cmd(&writer, json!({"command": ["cycle", "fullscreen"]}))
+    send_to_mpv(state.inner(), json!({"command": ["cycle", "fullscreen"]})).await
 }
 
 /// ループ再生を設定する。
@@ -666,18 +797,12 @@ pub async fn set_loop(
     state: tauri::State<'_, SharedMpvState>,
     enabled: bool,
 ) -> Result<(), String> {
-    let writer = state
-        .lock()
-        .map_err(|e| e.to_string())?
-        .writer
-        .clone()
-        .ok_or("mpv が起動していません")?;
     let value = if enabled {
         serde_json::Value::String("inf".to_string())
     } else {
         serde_json::Value::String("no".to_string())
     };
-    send_cmd(&writer, json!({"command": ["set_property", "loop-file", value]}))
+    send_to_mpv(state.inner(), json!({"command": ["set_property", "loop-file", value]})).await
 }
 
 /// 再生速度を設定する (0.1 〜 10.0)。
@@ -687,13 +812,7 @@ pub async fn set_playback_speed(
     speed: f64,
 ) -> Result<(), String> {
     let speed = speed.clamp(0.1, 10.0);
-    let writer = state
-        .lock()
-        .map_err(|e| e.to_string())?
-        .writer
-        .clone()
-        .ok_or("mpv が起動していません")?;
-    send_cmd(&writer, serde_json::json!({"command": ["set_property", "speed", speed]}))
+    send_to_mpv(state.inner(), json!({"command": ["set_property", "speed", speed]})).await
 }
 
 /// 現在フレームのスクリーンショットを指定パスに保存する。
@@ -703,51 +822,27 @@ pub async fn take_screenshot(
     output_path: String,
 ) -> Result<(), String> {
     super::utils::validate_image_output_path(&output_path)?;
-    let writer = state
-        .lock()
-        .map_err(|e| e.to_string())?
-        .writer
-        .clone()
-        .ok_or("mpv が起動していません")?;
-    send_cmd(&writer, serde_json::json!({"command": ["screenshot-to-file", output_path, "video"]}))
+    send_to_mpv(state.inner(), json!({"command": ["screenshot-to-file", output_path, "video"]})).await
 }
 
 /// A-B ループの A 点を現在の再生位置に設定する。
 #[tauri::command]
 pub async fn set_ab_loop_a(state: tauri::State<'_, SharedMpvState>) -> Result<(), String> {
-    let writer = state
-        .lock()
-        .map_err(|e| e.to_string())?
-        .writer
-        .clone()
-        .ok_or("mpv が起動していません")?;
-    send_cmd(&writer, serde_json::json!({"command": ["ab-loop"]}))
+    send_to_mpv(state.inner(), json!({"command": ["ab-loop"]})).await
 }
 
 /// A-B ループの B 点を現在の再生位置に設定する（A 点設定後に呼び出す）。
 #[tauri::command]
 pub async fn set_ab_loop_b(state: tauri::State<'_, SharedMpvState>) -> Result<(), String> {
-    let writer = state
-        .lock()
-        .map_err(|e| e.to_string())?
-        .writer
-        .clone()
-        .ok_or("mpv が起動していません")?;
-    send_cmd(&writer, serde_json::json!({"command": ["ab-loop"]}))
+    send_to_mpv(state.inner(), json!({"command": ["ab-loop"]})).await
 }
 
 /// A-B ループをクリアする。
 #[tauri::command]
 pub async fn clear_ab_loop(state: tauri::State<'_, SharedMpvState>) -> Result<(), String> {
-    let writer = state
-        .lock()
-        .map_err(|e| e.to_string())?
-        .writer
-        .clone()
-        .ok_or("mpv が起動していません")?;
     // ab-loop-a と ab-loop-b を "no" に設定してクリア
-    send_cmd(&writer, serde_json::json!({"command": ["set_property", "ab-loop-a", "no"]}))?;
-    send_cmd(&writer, serde_json::json!({"command": ["set_property", "ab-loop-b", "no"]}))
+    send_to_mpv(state.inner(), json!({"command": ["set_property", "ab-loop-a", "no"]})).await?;
+    send_to_mpv(state.inner(), json!({"command": ["set_property", "ab-loop-b", "no"]})).await
 }
 
 /// 字幕ファイルをロードする。
@@ -757,13 +852,7 @@ pub async fn load_subtitle(
     path: String,
 ) -> Result<(), String> {
     super::utils::validate_path(&path)?;
-    let writer = state
-        .lock()
-        .map_err(|e| e.to_string())?
-        .writer
-        .clone()
-        .ok_or("mpv が起動していません")?;
-    send_cmd(&writer, serde_json::json!({"command": ["sub-add", path, "select"]}))
+    send_to_mpv(state.inner(), json!({"command": ["sub-add", path, "select"]})).await
 }
 
 /// mpv を終了する。
