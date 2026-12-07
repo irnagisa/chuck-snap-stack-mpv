@@ -22,9 +22,11 @@ type IpcStream = UnixStream;
 type IpcStream = std::fs::File;
 
 use serde_json::{json, Value};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
+use super::loudness;
 use super::settings::SharedAppSettings;
+use crate::db::DbState;
 
 /// プロセス固有の IPC ソケットパスを返す (Unix)。
 /// オーナーのみアクセス可能な専用ディレクトリ (0700) を作成し、
@@ -134,6 +136,8 @@ pub struct MpvState {
     /// 再生している (一時停止でもアイドルでもない) か。変換を再生中に休ませるのに使う (`transcode`)。
     /// mpv を起動し直しても同じものを使い続ける
     playing: Arc<AtomicBool>,
+    /// 再生している動画 (`play` に渡された id)。音量の補正をすぐ反映するのに使う
+    current_video_id: Option<i64>,
 }
 
 pub type SharedMpvState = Arc<Mutex<MpvState>>;
@@ -145,6 +149,7 @@ impl MpvState {
             generation: Arc::new(AtomicU32::new(0)),
             writer: None,
             playing: Arc::new(AtomicBool::new(false)),
+            current_video_id: None,
         }))
     }
 }
@@ -442,17 +447,87 @@ fn apply_window_size_constraints(gen_counter: Arc<AtomicU32>, current_gen: u32) 
 
 // ----- Tauri コマンド -----
 
+// ----- 音量の補正 -----
+
+/// 動画にかける音量の補正 (dB)。測っていなければ (揃える設定のとき) 測る必要があるかも返す
+fn gain_for(db_state: &DbState, settings: &SharedAppSettings, video_id: i64) -> Result<(f64, bool), String> {
+    let policy = loudness::Policy::from_settings(settings)?;
+    let conn = db_state.conn_read()?;
+    let info = loudness::volume_info_for(&conn, video_id, policy)?;
+    Ok((info.total_gain_db, policy.normalize && info.loudness.is_none()))
+}
+
+/// mpv の音声フィルタを、補正 `gain` (dB) のものに付け替える
+fn send_gain(writer: &Arc<Mutex<IpcStream>>, gain: f64) -> Result<(), String> {
+    send_cmd(writer, json!({"command": ["set_property", "af", loudness::af_for_gain(gain)]}))
+}
+
+/// `video_id` を再生しているなら、補正をすぐ反映する
+pub fn apply_gain_if_current(state: &SharedMpvState, video_id: i64, gain: f64) {
+    let writer = match state.lock() {
+        Ok(s) if s.current_video_id == Some(video_id) => s.writer.clone(),
+        _ => None,
+    };
+    if let Some(writer) = writer {
+        if let Err(e) = send_gain(&writer, gain) {
+            log::debug!("[mpv] 音量の補正を反映できませんでした: {e}");
+        }
+    }
+}
+
+/// 設定が変わったときに、再生中の動画の補正を計算し直して反映する
+pub fn reapply_gain(state: &SharedMpvState, db_state: &DbState, settings: &SharedAppSettings) {
+    let Some(video_id) = state.lock().ok().and_then(|s| s.current_video_id) else { return };
+    match gain_for(db_state, settings, video_id) {
+        Ok((gain, _)) => apply_gain_if_current(state, video_id, gain),
+        Err(e) => log::debug!("[mpv] 音量の補正を計算できませんでした: {e}"),
+    }
+}
+
+/// まだ音量を測っていない動画を再生し始めたとき、裏で測って (まだ再生していれば) 反映する
+fn measure_in_background(app: tauri::AppHandle, video_id: i64) {
+    tauri::async_runtime::spawn(async move {
+        let db_state = app.state::<DbState>();
+        let settings = app.state::<SharedAppSettings>();
+        let mpv_state = app.state::<SharedMpvState>();
+        if let Err(e) = loudness::measure_and_save(&db_state, &settings, video_id).await {
+            log::debug!("[mpv] 再生中の動画の音量を測れませんでした ({video_id}): {e}");
+            return;
+        }
+        if let Ok((gain, _)) = gain_for(&db_state, &settings, video_id) {
+            apply_gain_if_current(&mpv_state, video_id, gain);
+        }
+        let _ = app.emit("loudness://measured", video_id);
+    });
+}
+
 /// 動画を再生する。
 /// mpv が起動済み (永続ライタあり) なら loadfile で切り替え、
 /// 未起動 or 接続失敗なら mpv を (再) 起動して IPC リーダーを接続する。
+/// `video_id` を渡すと、その動画の音量の補正 (動画どうしの差をならす・手での補正) をかける
 #[tauri::command]
 pub async fn play(
     app: tauri::AppHandle,
     state: tauri::State<'_, SharedMpvState>,
     settings: tauri::State<'_, SharedAppSettings>,
+    db_state: tauri::State<'_, DbState>,
     path: String,
+    video_id: Option<i64>,
 ) -> Result<(), String> {
     let mpv_path = settings.lock().map_err(|e| e.to_string())?.mpv_path.clone();
+    let (gain, needs_measure) = match video_id {
+        Some(id) => gain_for(&db_state, &settings, id).unwrap_or_else(|e| {
+            log::debug!("[play] 音量の補正を読めませんでした: {e}");
+            (0.0, false)
+        }),
+        None => (0.0, false),
+    };
+    state.lock().map_err(|e| e.to_string())?.current_video_id = video_id;
+    if needs_measure {
+        if let Some(id) = video_id {
+            measure_in_background(app.clone(), id);
+        }
+    }
 
     // ソケットが存在する（mpv 起動済み）なら永続 writer で loadfile を送信する。
     // send_ipc (新規コネクション) を使うと 2 秒タイムアウト時に正常動作中の mpv を
@@ -462,6 +537,10 @@ pub async fn play(
     if let Some(ref writer) = writer_opt {
         if ipc_ready() {
             log::debug!("[play] mpv 起動中 → loadfile replace (send_cmd): {path}");
+            // 前の動画の補正のまま始まらないよう、先に付け替える
+            if let Err(e) = send_gain(writer, gain) {
+                log::debug!("[play] 音量の補正を送れませんでした ({e})");
+            }
             match send_cmd(writer, json!({"command": ["loadfile", path, "replace"]})) {
                 Ok(()) => {
                     log::debug!("[play] loadfile 送信成功");
@@ -502,7 +581,10 @@ pub async fn play(
     // mpv 起動
     log::debug!("[play] mpv 起動");
     let ipc_server_arg = format!("--input-ipc-server={}", mpv_ipc_arg());
+    let af = loudness::af_for_gain(gain);
+    let af_arg = (!af.is_empty()).then(|| format!("--af={af}"));
     let mut child = Command::new(&mpv_path)
+        .args(af_arg.as_deref())
         .args([
             "--idle",
             "--no-terminal",

@@ -63,7 +63,7 @@ chuck-snap-stack/
 │   └── App.tsx
 ├── src-tauri/                  # Rust/Tauri バックエンド
 │   ├── src/
-│   │   ├── commands/           # Tauri コマンド (146 個)
+│   │   ├── commands/           # Tauri コマンド (150 個)
 │   │   │   ├── library.rs      # メディアファイル操作・メタデータ抽出
 │   │   │   ├── mpv.rs          # mpv プロセス管理・IPC
 │   │   │   ├── db_videos.rs    # メディア DB CRUD・新着
@@ -88,6 +88,7 @@ chuck-snap-stack/
 │   │   │   ├── webserver.rs    # 組み込み HTTP サーバー (サムネイル配信)
 │   │   │   ├── phash.rs        # 知覚的ハッシュ・重複検出
 │   │   │   ├── media_probe.rs  # 映像の情報 (コーデック・解像度・fps) を ffprobe で調べて media_probe に保存。AV1 にしたときに減る割合の見積もり
+│   │   │   ├── loudness.rs     # 動画ごとの音量の差をならす (ebur128 で測って media_loudness に保存、再生時に mpv の af で上げ下げ)・手での補正
 │   │   │   ├── silent_audio.rs # 無音の音声トラックの検出 (volumedetect。既定は数十か所を読む簡易判定、thorough で全体を読む)
 │   │   │   ├── ai.rs           # AI タグ提案 (ONNX)
 │   │   │   ├── link.rs         # URL メタデータ取得・リンクアセット DB
@@ -134,7 +135,8 @@ CREATE TABLE videos (
   last_viewed_at TEXT,                             -- 最終視聴日時
   file_size      INTEGER,                          -- ファイルサイズ (bytes, ソート用キャッシュ)
   group_id       INTEGER REFERENCES media_groups(id) ON DELETE SET NULL,
-  group_position INTEGER                           -- グループ内の並び順
+  group_position INTEGER,                          -- グループ内の並び順
+  volume_offset  REAL NOT NULL DEFAULT 0           -- 再生するときの音量の補正 (dB、手で付けたもの)
 );
 
 -- ↓ 計算し直せる解析結果のキャッシュ (video_id が主キー・ON DELETE CASCADE。行が無い = まだ調べていない)
@@ -156,6 +158,16 @@ CREATE TABLE media_content_digest (
   video_id   INTEGER PRIMARY KEY,
   digest_key TEXT NOT NULL,         -- 計算したときの「サイズ:更新日時(ns)」。変わったら計算し直す
   digest     TEXT NOT NULL          -- hex
+);
+
+-- 測った音量。再生するときに動画どうしの音量の差をならす
+CREATE TABLE media_loudness (
+  video_id     INTEGER PRIMARY KEY,
+  loudness_key TEXT NOT NULL,       -- 測ったときの「サイズ:更新日時(ns)」。サイズが videos.file_size と違えば測り直す
+  lufs         REAL,                -- 統合ラウドネス。NULL = 音がない
+  peak_db      REAL,                -- 最大の標本値 (dBFS)
+  sampled      INTEGER NOT NULL DEFAULT 0,  -- 1 = 何か所かを読んだだけの見積もり (10 分以上の動画)
+  measured_at  TEXT
 );
 
 -- グループ (シリーズ・同じ内容の別パターン)。ライブラリでは代表の 1 件にまとめて表示できる
@@ -323,7 +335,7 @@ pub async fn command_name(
 .invoke_handler(tauri::generate_handler![
     commands::mpv::play,
     commands::library::scan_directory,
-    // ...他 144 個のコマンド
+    // ...他 148 個のコマンド
 ])
 ```
 
@@ -417,7 +429,8 @@ unlisten();
 - `Video` を読むときは `db_videos::VIDEO_COLUMNS` / `query_videos` を使う
 - 新着は `videos.status = 'inbox'`。ライブラリのカードに NEW の印、絞り込みの「新着」、ホームの件数で見せる。詳細を開いた (`db_update_last_viewed`)・再生した (`db_increment_watch_count`) ときに外れる。フォルダを登録したときの一括取り込み (`db_scan_and_import`) は新着にせず、再スキャン・監視・ダウンロード・ドラッグ＆ドロップで入ったものを新着にする
 - 整理画面の高ビットレートは、AV1 にしたときに減る割合の見積もり (`media_probe::estimate_av1_saving`、解像度・fps・コーデック・ビットレートからの目安) の大きい順に並べる。もとから AV1 の動画と、再エンコードしても縮まず破棄した動画 (`media_transcode_discarded`) は出さない
-- 整理画面の確認 (映像の情報・pHash・無音の簡易判定) は `useBackgroundChecks` が何もしていないときに裏で進める (設定 `background_checks`、既定 on)。急がない ffmpeg は `utils::background_command` で起動し、macOS では `taskpolicy -c utility` で優先度を下げる
+- 音量をならす (設定 `normalize_loudness`、既定 on。目標は `loudness_target` の LUFS、既定 -18): `media_loudness` の測った音量と目標の差 (±の上限あり) に `videos.volume_offset` を足した量を、`play` (`videoId` を渡す) で mpv の `af` (`@loudness:lavfi=[volume=…]`、上げるときは `alimiter` も) にかける。loadfile の前に付け替える。補正や設定を変えたら再生中の動画にすぐ反映する。測っていない動画は再生を始めたときに裏で測り、`loudness://measured` を送る。補正は詳細画面と再生バーの `VolumeAdjust` で付ける
+- 整理画面の確認 (映像の情報・pHash・無音の簡易判定) と音量の測定は `useBackgroundChecks` が何もしていないときに裏で進める (設定 `background_checks`、既定 on)。急がない ffmpeg は `utils::background_command` で起動し、macOS では `taskpolicy -c utility` で優先度を下げる
 - AI タグ提案は tract-onnx で ONNX モデルを実行 (WD ViT Tagger v3)。モデルは `download_ai_model` でダウンロード
 - rusqlite を直接使用 (tauri-plugin-sql は不使用)。SQL インジェクション対策でプリペアドステートメントを使う
 - ダウンロード URL は SSRF 対策でバリデーション済み (プライベート IP・localhost・mDNS ブロック)

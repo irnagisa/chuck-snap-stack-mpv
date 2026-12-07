@@ -219,7 +219,14 @@
     "transcodeDuringPlaybackDesc": "変換と再生が重なったときの CPU の分け方。「控えめ」は半分の時間だけ変換を進め、「止める」は再生しているあいだ変換を止めます (一時停止すると再開します)",
     "transcodeDuringPlaybackContinue": "そのまま",
     "transcodeDuringPlaybackThrottle": "控えめ",
-    "transcodeDuringPlaybackPause": "止める"
+    "transcodeDuringPlaybackPause": "止める",
+    "normalizeLoudness": "動画ごとの音量を揃える",
+    "normalizeLoudnessDesc": "動画ごとに音量を測っておき、再生するときに小さい動画は上げ、大きい動画は下げます。動画の中の音の大小はそのままです。まだ測っていない動画は、再生を始めたときに測って反映します",
+    "loudnessLevel": "揃える音量",
+    "loudnessLevelDesc": "「大きめ」は静かな動画をより大きく上げます (音割れはリミッターで抑えます)",
+    "loudnessLevelQuiet": "小さめ",
+    "loudnessLevelNormal": "ふつう",
+    "loudnessLevelLoud": "大きめ"
   },
   "keybindings": {
     "pause": "一時停止/再開",
@@ -1061,5 +1068,19 @@
     "running": "{{count}} 件進行中",
     "finished": "終わった作業があります",
     "failed": "失敗した作業があります"
+  },
+  "volume": {
+    "offset": "この動画の音量の補正",
+    "adjustThis": "この動画の音量",
+    "reset": "補正を 0 に戻す",
+    "measured": "測った音量 {{lufs}} LUFS → 自動で {{gain}}",
+    "notMeasured": "まだ音量を測っていません。",
+    "measure": "今すぐ測る",
+    "measuring": "測っています…",
+    "noSound": "音がないため、自動では上げ下げしません",
+    "normalizeOff": "音量を揃える設定がオフなので、手での補正だけをかけます",
+    "total": "再生するときに {{gain}} かけます",
+    "saveError": "音量の補正を保存できませんでした: {{error}}",
+    "measureError": "音量を測れませんでした: {{error}}"
   }
 }

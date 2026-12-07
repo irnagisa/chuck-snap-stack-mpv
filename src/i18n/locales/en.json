@@ -219,7 +219,14 @@
     "transcodeDuringPlaybackDesc": "How to share the CPU when conversion and playback overlap. \"Reduced\" runs the conversion half the time; \"Pause\" stops it while playing (it resumes when you pause)",
     "transcodeDuringPlaybackContinue": "Keep going",
     "transcodeDuringPlaybackThrottle": "Reduced",
-    "transcodeDuringPlaybackPause": "Pause"
+    "transcodeDuringPlaybackPause": "Pause",
+    "normalizeLoudness": "Even out volume between videos",
+    "normalizeLoudnessDesc": "Measures each video's loudness and turns quiet videos up and loud videos down during playback. Dynamics within a video are kept. Videos not yet measured are measured when playback starts",
+    "loudnessLevel": "Target loudness",
+    "loudnessLevelDesc": "\"Loud\" boosts quiet videos more (a limiter prevents clipping)",
+    "loudnessLevelQuiet": "Quiet",
+    "loudnessLevelNormal": "Normal",
+    "loudnessLevelLoud": "Loud"
   },
   "keybindings": {
     "pause": "Play/Pause",
@@ -1061,5 +1068,19 @@
     "running": "{{count}} in progress",
     "finished": "Some tasks have finished",
     "failed": "Some tasks have failed"
+  },
+  "volume": {
+    "offset": "Volume adjustment for this video",
+    "adjustThis": "Volume for this video",
+    "reset": "Reset adjustment to 0",
+    "measured": "Measured {{lufs}} LUFS → auto {{gain}}",
+    "notMeasured": "Loudness not measured yet.",
+    "measure": "Measure now",
+    "measuring": "Measuring…",
+    "noSound": "No sound, so no automatic adjustment",
+    "normalizeOff": "Evening out volume is off; only the manual adjustment is applied",
+    "total": "{{gain}} is applied during playback",
+    "saveError": "Could not save the volume adjustment: {{error}}",
+    "measureError": "Could not measure loudness: {{error}}"
   }
 }

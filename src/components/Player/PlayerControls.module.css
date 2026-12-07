@@ -63,6 +63,9 @@
   .noShrink {
     flex-shrink: 0;
   }
+  .volumePopover {
+    width: 18rem;
+  }
 
   /* ---- シークバー ---- */
   .seek {

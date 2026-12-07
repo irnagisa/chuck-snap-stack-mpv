@@ -6,7 +6,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import {
   useSettingsStore, type AppSettings, type KeyAction, type Theme, type CategoryMode,
-  type AiModelType, type TranscodeDuringPlayback, KEY_ACTION_KEYS, DEFAULT_KEYBINDINGS,
+  type AiModelType, type TranscodeDuringPlayback, type LoudnessLevel, KEY_ACTION_KEYS, DEFAULT_KEYBINDINGS,
 } from "../../store/useSettingsStore";
 import { useLibraryStore } from "../../store/useLibraryStore";
 import { toast } from "../../store/useToastStore";
@@ -71,10 +71,10 @@ const KEY_ACTION_ORDER: KeyAction[] = [
 
 export function SettingsPanel({ onClose }: Props) {
   const { t } = useTranslation();
-  const { mpvPath, ffmpegPath, ffprobePath, ytdlpPath, downloadDir, screenshotDir, keybindings, theme, autoPlayNext, hoverPreviewEnabled, language, categoryMode, aiEnabled, aiModelType, backgroundChecks, transcodeDuringPlayback, saveSettings, saveKeybindings, setCategoryMode, setAiModelType } = useSettingsStore();
+  const { mpvPath, ffmpegPath, ffprobePath, ytdlpPath, downloadDir, screenshotDir, keybindings, theme, autoPlayNext, hoverPreviewEnabled, language, categoryMode, aiEnabled, aiModelType, backgroundChecks, transcodeDuringPlayback, normalizeLoudness, loudnessLevel, saveSettings, saveKeybindings, setCategoryMode, setAiModelType } = useSettingsStore();
   const { watchDirs, scanAndImport, removeWatchDir, isScanning, isThumbnailGenerating } = useLibraryStore();
 
-  const [local, setLocal] = useState<AppSettings>({ mpvPath, ffmpegPath, ffprobePath, ytdlpPath, downloadDir, screenshotDir, keybindings, theme, autoPlayNext, hoverPreviewEnabled, language, categoryMode, aiEnabled, aiModelType, backgroundChecks, transcodeDuringPlayback });
+  const [local, setLocal] = useState<AppSettings>({ mpvPath, ffmpegPath, ffprobePath, ytdlpPath, downloadDir, screenshotDir, keybindings, theme, autoPlayNext, hoverPreviewEnabled, language, categoryMode, aiEnabled, aiModelType, backgroundChecks, transcodeDuringPlayback, normalizeLoudness, loudnessLevel });
   const [isSaving, setIsSaving] = useState(false);
   const [removingPath, setRemovingPath] = useState<string | null>(null);
   const [capturingAction, setCapturingAction] = useState<KeyAction | null>(null);
@@ -391,6 +391,28 @@ export function SettingsPanel({ onClose }: Props) {
                 ]}
               />
             </Field>
+            <SettingRow title={t('settings.normalizeLoudness')} description={t('settings.normalizeLoudnessDesc')}>
+              <Switch
+                checked={local.normalizeLoudness}
+                onCheckedChange={(v) => setLocal((prev) => ({ ...prev, normalizeLoudness: v }))}
+                aria-label={t('settings.normalizeLoudness')}
+              />
+            </SettingRow>
+            {local.normalizeLoudness && (
+              <Field label={t('settings.loudnessLevel')} help={t('settings.loudnessLevelDesc')}>
+                <SegmentedControl<LoudnessLevel>
+                  size="md"
+                  aria-label={t('settings.loudnessLevel')}
+                  value={local.loudnessLevel}
+                  onValueChange={(v) => setLocal((prev) => ({ ...prev, loudnessLevel: v }))}
+                  options={[
+                    { value: 'quiet', label: t('settings.loudnessLevelQuiet') },
+                    { value: 'normal', label: t('settings.loudnessLevelNormal') },
+                    { value: 'loud', label: t('settings.loudnessLevelLoud') },
+                  ]}
+                />
+              </Field>
+            )}
           </Section>
 
           {/* カテゴリモード */}

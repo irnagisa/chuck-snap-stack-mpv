@@ -791,8 +791,8 @@ pub async fn db_add_video_from_path(
 /// 変換元 `source_id` のユーザーが付けた情報を、変換後のファイル `target_id` へ写す。
 ///
 /// 写すもの: タイトル・評価・追加日・カテゴリ・新着かどうか (inbox / active)・視聴履歴
-/// (最終視聴・再生位置・視聴回数)・取得元 (source_url / source_type)・タグ・グループとプレイリスト
-/// (どちらも元のすぐ後ろ)。
+/// (最終視聴・再生位置・視聴回数)・取得元 (source_url / source_type)・音量の補正・タグ・
+/// グループとプレイリスト (どちらも元のすぐ後ろ)。
 /// 写さないもの: パス・長さ・サムネイル・音声の有無・サイズと、解析キャッシュ (中身が変わるため)。
 /// グループの代表は、元ファイルを消すときだけ `take_over_group_cover` で移す
 pub(crate) fn inherit_video_metadata(
@@ -817,7 +817,8 @@ pub(crate) fn inherit_video_metadata(
                 watch_count    = s.watch_count,
                 last_viewed_at = s.last_viewed_at,
                 source_url     = COALESCE(s.source_url, videos.source_url),
-                source_type    = COALESCE(s.source_type, videos.source_type)
+                source_type    = COALESCE(s.source_type, videos.source_type),
+                volume_offset  = s.volume_offset
              FROM (SELECT * FROM videos WHERE id = ?1) AS s
              WHERE videos.id = ?2",
             rusqlite::params![source_id, target_id],
@@ -1628,7 +1629,7 @@ mod tests {
         conn.execute(
             "UPDATE videos SET title = 'Ep 2', rating = 4, created_at = '2020-01-01 00:00:00', category_id = ?2,
                     watched_at = '2024-05-01', progress = 12.5, watch_count = 3, last_viewed_at = '2024-05-02',
-                    source_url = 'https://example.com/v', source_type = 'import'
+                    source_url = 'https://example.com/v', source_type = 'import', volume_offset = -3.5
              WHERE id = ?1",
             rusqlite::params![src, cat],
         ).unwrap();
@@ -1651,6 +1652,8 @@ mod tests {
         ).unwrap();
         assert_eq!(row, ("Ep 2".into(), 4, "2020-01-01 00:00:00".into(), cat, "active".into(), 12.5, 3,
                          "2024-05-02".into(), "https://example.com/v".into(), "import".into()));
+        let offset: f64 = conn.query_row("SELECT volume_offset FROM videos WHERE id = ?1", [dst], |r| r.get(0)).unwrap();
+        assert_eq!(offset, -3.5);
         let tags: i64 = conn.query_row("SELECT COUNT(*) FROM video_tags WHERE video_id = ?1", [dst], |r| r.get(0)).unwrap();
         assert_eq!(tags, 1);
         let members: Vec<i64> = super::db_groups::get_group(&conn, gid).unwrap().unwrap()

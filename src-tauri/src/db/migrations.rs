@@ -20,6 +20,11 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     if version < 3 {
         inbox_to_new(conn)?;
     }
+    // v3 → v4: videos.volume_offset を足した (media_loudness は `init_db` の create_tables が作る)。
+    // 版を付ける前の DB は upgrade_unversioned で今のスキーマに作り直したので、もう列がある
+    if !column_exists(conn, "videos", "volume_offset")? {
+        conn.execute("ALTER TABLE videos ADD COLUMN volume_offset REAL NOT NULL DEFAULT 0", [])?;
+    }
     Ok(())
 }
 
@@ -312,6 +317,26 @@ mod tests {
         // 2 回目も何もしない
         init_db(&conn).unwrap();
         assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn v3_db_gets_volume_offset_column() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        // v3 の videos (volume_offset が無い) に作り直す
+        conn.execute_batch(
+            "DROP TABLE media_loudness;
+             ALTER TABLE videos DROP COLUMN volume_offset;
+             INSERT INTO videos (id, path) VALUES (1, '/a');
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+        init_db(&conn).unwrap();
+        let offset: f64 = conn.query_row("SELECT volume_offset FROM videos WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(offset, 0.0);
+        assert!(table_exists(&conn, "media_loudness").unwrap());
+        // もう一度開いても足し直さない
+        init_db(&conn).unwrap();
     }
 
     #[test]

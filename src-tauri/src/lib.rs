@@ -238,6 +238,10 @@ pub fn run() {
             commands::silent_audio::get_videos_without_silence_check,
             commands::silent_audio::detect_silent_audio,
             commands::silent_audio::get_audio_silence,
+            commands::loudness::get_videos_without_loudness,
+            commands::loudness::measure_loudness,
+            commands::loudness::get_volume_info,
+            commands::loudness::set_volume_offset,
             commands::media_probe::get_videos_without_probe,
             commands::media_probe::probe_video_info,
             // ai

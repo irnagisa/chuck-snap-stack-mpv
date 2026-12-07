@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { VideoOrganizerPanel } from '../common/VideoOrganizerPanel';
+import { VolumeAdjust } from '../common/VolumeAdjust';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { appCacheDir, join } from '@tauri-apps/api/path';
@@ -628,6 +629,13 @@ export function VideoDetailModal({ video, onClose, onViewImage }: Props) {
               <section className={styles.section}>
                 <VideoOrganizerPanel video={video} />
               </section>
+
+              {/* 音量の補正 (動画・音声) */}
+              {!isLink && localMediaType !== 'image' && (
+                <section className={styles.section}>
+                  <VolumeAdjust videoId={video.id} />
+                </section>
+              )}
 
               {/* メタデータ */}
               {!isLink && (
