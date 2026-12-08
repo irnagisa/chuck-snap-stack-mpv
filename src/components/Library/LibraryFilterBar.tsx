@@ -1,7 +1,7 @@
 import { useState, useEffect, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/shallow";
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, BookmarkPlus, Film, Image as ImageIcon, Layers, LayoutGrid, List, Music, RotateCcw, Shuffle, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, BookmarkPlus, Dices, Film, Image as ImageIcon, Layers, LayoutGrid, List, Music, RotateCcw, Shuffle, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { Select, Button, SegmentedControl, Input, Popover, Tooltip } from "../ui";
 import styles from "./LibraryFilterBar.module.css";
 import { useLibraryStore } from "../../store/useLibraryStore";
@@ -397,19 +397,38 @@ export function LibraryFilterBar() {
             { value: "duration", label: t("filters.sortByDuration") },
             { value: "rating", label: t("filters.sortByRating") },
             { value: "file_size", label: t("filters.sortByFileSize") },
+            { value: "title", label: t("filters.sortByTitle") },
+            { value: "last_viewed_at", label: t("filters.sortByLastViewed") },
+            { value: "watch_count", label: t("filters.sortByWatchCount") },
+            { value: "random", label: t("filters.sortByRandom") },
           ]}
         />
-        <Tooltip content={sortOrderTitle} side="bottom">
-          <Button
-            variant="secondary"
-            size="icon"
-            title={sortOrderTitle}
-            aria-label={sortOrderTitle}
-            onClick={() => setSort(filterSortBy, filterSortOrder === "desc" ? "asc" : "desc")}
-          >
-            {filterSortOrder === "desc" ? <ArrowDownWideNarrow aria-hidden /> : <ArrowUpNarrowWide aria-hidden />}
-          </Button>
-        </Tooltip>
+        {filterSortBy === "random" ? (
+          // ランダムに昇順・降順は無いので、代わりに混ぜ直すボタンを出す
+          <Tooltip content={t("filters.sortReshuffle")} side="bottom">
+            <Button
+              variant="secondary"
+              size="icon"
+              title={t("filters.sortReshuffle")}
+              aria-label={t("filters.sortReshuffle")}
+              onClick={() => setSort("random", filterSortOrder)}
+            >
+              <Dices aria-hidden />
+            </Button>
+          </Tooltip>
+        ) : (
+          <Tooltip content={sortOrderTitle} side="bottom">
+            <Button
+              variant="secondary"
+              size="icon"
+              title={sortOrderTitle}
+              aria-label={sortOrderTitle}
+              onClick={() => setSort(filterSortBy, filterSortOrder === "desc" ? "asc" : "desc")}
+            >
+              {filterSortOrder === "desc" ? <ArrowDownWideNarrow aria-hidden /> : <ArrowUpNarrowWide aria-hidden />}
+            </Button>
+          </Tooltip>
+        )}
 
         <span className={styles.divider} aria-hidden />
 

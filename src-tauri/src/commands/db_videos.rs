@@ -73,6 +73,9 @@ pub struct VideoFilter {
     pub filter_new_only: bool,
     pub filter_sort_by: String,
     pub filter_sort_order: String,
+    /// 並び順 `random` の種。同じ種なら同じ順に並ぶので、ページを送っても重ならない
+    #[serde(default)]
+    pub filter_sort_seed: i64,
     pub current_page: i64,
     pub page_size: i64,
 }
@@ -217,11 +220,66 @@ fn get_category_descendants(
 }
 
 pub(crate) fn escape_like_dir(dir: &str) -> String {
-    dir.replace('\\', "/")
-        .trim_end_matches('/')
-        .replace('!', "!!")
-        .replace('%', "!%")
-        .replace('_', "!_")
+    escape_like(dir.replace('\\', "/").trim_end_matches('/'))
+}
+
+/// LIKE の `%` `_` を文字そのものとして扱うようにエスケープする (`ESCAPE '!'` と組で使う)
+fn escape_like(s: &str) -> String {
+    s.replace('!', "!!").replace('%', "!%").replace('_', "!_")
+}
+
+/// 検索の 1 語に合う条件。題名・パス・タグ名・カテゴリ名のどれかに含む。`?` は同じ値を 4 つ渡す
+/// title は NULL のことがあるので COALESCE する (NULL だと `NOT (…)` が真にならず除外の語で消えてしまう)
+const SEARCH_TERM_CONDITION: &str = "(COALESCE(v.title, '') LIKE ? ESCAPE '!' OR v.path LIKE ? ESCAPE '!' \
+     OR EXISTS (SELECT 1 FROM video_tags vt JOIN tags t ON t.id = vt.tag_id \
+                WHERE vt.video_id = v.id AND t.name LIKE ? ESCAPE '!') \
+     OR EXISTS (SELECT 1 FROM categories c WHERE c.id = v.category_id AND c.name LIKE ? ESCAPE '!'))";
+
+/// 検索欄の 1 語。`-` で始まる語は「含まないもの」
+#[derive(Debug, PartialEq)]
+struct SearchTerm {
+    text: String,
+    exclude: bool,
+}
+
+/// 検索欄の文字列を空白 (全角を含む) で語に分ける。`"…"` で囲めば空白を含む語にできる。
+/// `-語` はその語を含まないものに絞る (`-` だけの語は普通の語として扱う)
+fn parse_search_terms(input: &str) -> Vec<SearchTerm> {
+    let mut terms = Vec::new();
+    let mut chars = input.chars().peekable();
+    loop {
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        let Some(&first) = chars.peek() else { break };
+        let mut exclude = false;
+        if first == '-' {
+            chars.next();
+            match chars.peek() {
+                Some(c) if !c.is_whitespace() => exclude = true,
+                _ => {
+                    terms.push(SearchTerm { text: "-".to_string(), exclude: false });
+                    continue;
+                }
+            }
+        }
+        let mut text = String::new();
+        if chars.next_if_eq(&'"').is_some() {
+            for c in chars.by_ref() {
+                if c == '"' {
+                    break;
+                }
+                text.push(c);
+            }
+        } else {
+            while let Some(c) = chars.next_if(|c| !c.is_whitespace()) {
+                text.push(c);
+            }
+        }
+        let text = text.trim().to_string();
+        if !text.is_empty() {
+            terms.push(SearchTerm { text, exclude });
+        }
+    }
+    terms
 }
 
 fn build_where_clause(
@@ -232,11 +290,16 @@ fn build_where_clause(
     let mut conditions = Vec::<String>::new();
     let mut params = Vec::<Value>::new();
 
-    if !filter.filter_search.trim().is_empty() {
-        conditions.push("(v.title LIKE ? OR v.path LIKE ?)".to_string());
-        let s = format!("%{}%", filter.filter_search.trim());
-        params.push(Value::Text(s.clone()));
-        params.push(Value::Text(s));
+    for term in parse_search_terms(&filter.filter_search) {
+        conditions.push(if term.exclude {
+            format!("NOT {SEARCH_TERM_CONDITION}")
+        } else {
+            SEARCH_TERM_CONDITION.to_string()
+        });
+        let pattern = Value::Text(format!("%{}%", escape_like(&term.text)));
+        for _ in 0..4 {
+            params.push(pattern.clone());
+        }
     }
 
     if let Some(cat_id) = filter.filter_category_id {
@@ -383,12 +446,25 @@ pub(crate) fn media_type_for_path(path: &str) -> &'static str {
 // ── fetch videos ──────────────────────────────────────────────────────────────
 
 /// ソートキー文字列を ORDER BY 句の式に変換する (ホワイトリスト方式)。
-fn sort_column(sort_by: &str) -> &'static str {
+/// `random` は種から決まる擬似乱数の順 (ORDER BY RANDOM() だとページごとに順が変わって重なるため)。
+fn sort_column(sort_by: &str, seed: i64) -> String {
     match sort_by {
-        "duration" => "COALESCE(v.duration, -1)",
-        "rating" => "v.rating",
-        "file_size" => "COALESCE(v.file_size, -1)",
-        _ => "v.created_at",
+        "duration" => "COALESCE(v.duration, -1)".to_string(),
+        "rating" => "v.rating".to_string(),
+        "file_size" => "COALESCE(v.file_size, -1)".to_string(),
+        "title" => "COALESCE(v.title, v.path) COLLATE NOCASE".to_string(),
+        "last_viewed_at" => "COALESCE(v.last_viewed_at, '')".to_string(),
+        "watch_count" => "v.watch_count".to_string(),
+        "random" => {
+            // 法 P = 2^31 - 1 で id を混ぜる。一次式だけだと id の順がほぼ残るので 2 乗を 2 回挟む。
+            // どの段も P 未満の値の 2 乗 (< 2^62) なので i64 に収まる
+            const P: i64 = 2_147_483_647;
+            let seed = seed.rem_euclid(P);
+            let h1 = format!("((v.id * 48271 + {seed}) % {P})");
+            let h2 = format!("(({h1} * {h1} + 12345) % {P})");
+            format!("(({h2} * {h2} + {seed}) % {P})")
+        }
+        _ => "v.created_at".to_string(),
     }
 }
 
@@ -466,7 +542,7 @@ pub async fn db_fetch_videos(
     let page = filter.current_page.min(max_page);
     let offset = (page - 1) * filter.page_size;
 
-    let sort_col = sort_column(&filter.filter_sort_by);
+    let sort_col = sort_column(&filter.filter_sort_by, filter.filter_sort_seed);
     let dir = if filter.filter_sort_order == "asc" { "ASC" } else { "DESC" };
 
     let mut all_params: Vec<rusqlite::types::Value> = params;
@@ -530,7 +606,7 @@ pub async fn db_fetch_all_for_shuffle(
     let (where_clause, params) = build_where_clause(&conn, &filter);
     let source = video_source(&where_clause, filter.filter_collapse_groups);
 
-    let sort_col = sort_column(&filter.filter_sort_by);
+    let sort_col = sort_column(&filter.filter_sort_by, filter.filter_sort_seed);
     let dir = if filter.filter_sort_order == "asc" { "ASC" } else { "DESC" };
 
     query_videos(
@@ -1207,7 +1283,7 @@ pub async fn db_find_video_page(
     let (where_clause, params) = build_where_clause(&conn, &filter);
     let source = video_source(&where_clause, filter.filter_collapse_groups);
 
-    let sort_col = sort_column(&filter.filter_sort_by);
+    let sort_col = sort_column(&filter.filter_sort_by, filter.filter_sort_seed);
     let dir = if filter.filter_sort_order == "asc" { "ASC" } else { "DESC" };
 
     // ウィンドウ関数 ROW_NUMBER() でフィルタ済み結果内の行番号を取得
@@ -1428,8 +1504,8 @@ mod tests {
 
     #[test]
     fn sort_column_maps_file_size_and_falls_back_to_created_at() {
-        assert_eq!(super::sort_column("file_size"), "COALESCE(v.file_size, -1)");
-        assert_eq!(super::sort_column("unknown; DROP TABLE videos"), "v.created_at");
+        assert_eq!(super::sort_column("file_size", 0), "COALESCE(v.file_size, -1)");
+        assert_eq!(super::sort_column("unknown; DROP TABLE videos", 0), "v.created_at");
     }
 
     #[test]
@@ -1510,6 +1586,106 @@ mod tests {
         assert_eq!(filtered_paths(&conn, "only"), ["/v/a.av1.mkv", "/v/b.av1_2.mkv", "/v/C.AV1.MKV"]);
         assert_eq!(filtered_paths(&conn, "exclude"), ["/v/a.mp4", "/v/av1.mkv", "/v/x.av1.mkv.part"]);
         assert_eq!(filtered_paths(&conn, "all").len(), 6);
+    }
+
+    // ── search ───────────────────────────────────────────────────────────────
+
+    fn search(conn: &Connection, q: &str) -> Vec<String> {
+        filtered_paths_with(conn, serde_json::json!({ "filterSearch": q }))
+    }
+
+    #[test]
+    fn parse_search_terms_splits_words_quotes_and_exclusions() {
+        use super::{parse_search_terms, SearchTerm};
+        let t = |text: &str, exclude| SearchTerm { text: text.to_string(), exclude };
+        assert_eq!(parse_search_terms("  猫\u{3000}2024 "), [t("猫", false), t("2024", false)]);
+        assert_eq!(parse_search_terms("-犬 \"a b\" -\"c d\""), [t("犬", true), t("a b", false), t("c d", true)]);
+        assert_eq!(parse_search_terms("a - b"), [t("a", false), t("-", false), t("b", false)]);
+        assert_eq!(parse_search_terms("\"\" -\"\"  "), []);
+        assert_eq!(parse_search_terms("\"unterminated"), [t("unterminated", false)]);
+    }
+
+    #[test]
+    fn search_requires_every_word_and_matches_tags_and_categories() {
+        let conn = setup();
+        let cat = {
+            conn.execute("INSERT INTO categories (name) VALUES ('旅行')", []).unwrap();
+            conn.last_insert_rowid()
+        };
+        let a = insert_video(&conn, "/v/猫 2024.mp4");
+        insert_video(&conn, "/v/猫 2023.mp4");
+        let c = insert_video(&conn, "/v/clip.mp4");
+        let tag = insert_tag(&conn, "猫");
+        conn.execute("INSERT INTO video_tags (video_id, tag_id) VALUES (?1, ?2)", [c, tag]).unwrap();
+        conn.execute("UPDATE videos SET category_id = ?1, title = '海' WHERE id = ?2", [cat, a]).unwrap();
+
+        assert_eq!(search(&conn, "猫 2024"), ["/v/猫 2024.mp4"]);
+        assert_eq!(search(&conn, "猫"), ["/v/猫 2024.mp4", "/v/猫 2023.mp4", "/v/clip.mp4"]);
+        assert_eq!(search(&conn, "旅行"), ["/v/猫 2024.mp4"]);
+        assert_eq!(search(&conn, "海"), ["/v/猫 2024.mp4"]);
+        // 除外の語。title が NULL の動画も残る
+        assert_eq!(search(&conn, "猫 -2024"), ["/v/猫 2023.mp4", "/v/clip.mp4"]);
+        assert_eq!(search(&conn, "-猫"), Vec::<String>::new());
+        assert_eq!(search(&conn, "   ").len(), 3);
+    }
+
+    #[test]
+    fn search_treats_like_wildcards_literally() {
+        let conn = setup();
+        for p in ["/v/100%.mp4", "/v/1000.mp4", "/v/a_b.mp4", "/v/axb.mp4", "/v/x!y.mp4"] {
+            insert_video(&conn, p);
+        }
+        assert_eq!(search(&conn, "100%"), ["/v/100%.mp4"]);
+        assert_eq!(search(&conn, "a_b"), ["/v/a_b.mp4"]);
+        assert_eq!(search(&conn, "x!y"), ["/v/x!y.mp4"]);
+    }
+
+    // ── sort ─────────────────────────────────────────────────────────────────
+
+    fn sorted_ids(conn: &Connection, sort_by: &str, order: &str, seed: i64) -> Vec<i64> {
+        let sort_col = super::sort_column(sort_by, seed);
+        let dir = if order == "asc" { "ASC" } else { "DESC" };
+        let mut stmt = conn
+            .prepare(&format!("SELECT v.id FROM videos v ORDER BY {sort_col} {dir}, v.id {dir}"))
+            .unwrap();
+        stmt.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    }
+
+    #[test]
+    fn sort_by_title_last_viewed_and_watch_count() {
+        let conn = setup();
+        let b = insert_video(&conn, "/v/b.mp4");
+        let a = insert_video(&conn, "/v/A.mp4");
+        let c = insert_video(&conn, "/v/c.mp4");
+        conn.execute("UPDATE videos SET title = 'banana' WHERE id = ?1", [b]).unwrap();
+        conn.execute("UPDATE videos SET title = 'apple' WHERE id = ?1", [a]).unwrap();
+        // c は title が無いのでパスで並ぶ
+        assert_eq!(sorted_ids(&conn, "title", "asc", 0), [c, a, b]);
+
+        conn.execute("UPDATE videos SET last_viewed_at = '2026-01-02' WHERE id = ?1", [a]).unwrap();
+        conn.execute("UPDATE videos SET last_viewed_at = '2026-03-04' WHERE id = ?1", [c]).unwrap();
+        // 見ていないもの (NULL) は新しい順の最後
+        assert_eq!(sorted_ids(&conn, "last_viewed_at", "desc", 0), [c, a, b]);
+
+        conn.execute("UPDATE videos SET watch_count = 5 WHERE id = ?1", [b]).unwrap();
+        conn.execute("UPDATE videos SET watch_count = 2 WHERE id = ?1", [c]).unwrap();
+        assert_eq!(sorted_ids(&conn, "watch_count", "desc", 0), [b, c, a]);
+    }
+
+    #[test]
+    fn sort_random_is_stable_per_seed_and_shuffles() {
+        let conn = setup();
+        let ids: Vec<i64> = (0..200).map(|i| insert_video(&conn, &format!("/v/{i}.mp4"))).collect();
+        let first = sorted_ids(&conn, "random", "asc", 42);
+        assert_eq!(first, sorted_ids(&conn, "random", "asc", 42));
+        assert_ne!(first, ids);
+        assert_ne!(first, sorted_ids(&conn, "random", "asc", 43));
+        let mut sorted = first.clone();
+        sorted.sort();
+        assert_eq!(sorted, ids);
+        // 負の種や大きな種でも溢れずに並ぶ
+        assert_eq!(sorted_ids(&conn, "random", "asc", i64::MIN).len(), 200);
+        assert_eq!(sorted_ids(&conn, "random", "asc", i64::MAX).len(), 200);
     }
 
     #[test]

@@ -43,7 +43,9 @@ async function recordRecentFolder(dir: string): Promise<void> {
   });
 }
 
-export type SortBy = 'created_at' | 'duration' | 'rating' | 'file_size';
+export type SortBy =
+  | 'created_at' | 'duration' | 'rating' | 'file_size'
+  | 'title' | 'last_viewed_at' | 'watch_count' | 'random';
 export type SortOrder = 'desc' | 'asc';
 export type WatchedStatus = 'all' | 'watched' | 'unwatched';
 export type TagFilterMode = 'and' | 'or';
@@ -83,6 +85,8 @@ interface LibraryState {
   filterCollapseGroups: boolean;
   filterSortBy: SortBy;
   filterSortOrder: SortOrder;
+  /** 並び順 random の種。選び直すたびに変わり、同じ種のあいだはページを送っても順が変わらない */
+  filterSortSeed: number;
   /** 表示中の動画が入っているグループ (動画 ID → グループ) */
   videoGroups: Record<number, VideoGroupInfo>;
   watchDirs: string[];
@@ -206,6 +210,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
   filterCollapseGroups: readCollapseGroups(),
   filterSortBy: 'created_at',
   filterSortOrder: 'desc',
+  filterSortSeed: 0,
   videoGroups: {},
   watchDirs: [],
   isScanning: false,
@@ -249,7 +254,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
 
   fetchVideos: async () => {
     const {
-      currentPage, pageSize, filterSortBy, filterSortOrder,
+      currentPage, pageSize, filterSortBy, filterSortOrder, filterSortSeed,
       filterSearch, filterCategoryId, filterTagIds, filterTagMode,
       filterMinRating, filterRatingMode, filterHasAudio, filterMinDuration, filterMaxDuration,
       filterWatchedStatus, filterNewOnly, filterWatchDir, filterMediaType, filterAv1, filterCollapseGroups,
@@ -279,6 +284,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
         filterCollapseGroups,
         filterSortBy,
         filterSortOrder,
+        filterSortSeed,
         currentPage,
         pageSize,
       },
@@ -316,7 +322,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
   },
 
   fetchAllForShuffle: async (opts) => {
-    const { filterSortBy, filterSortOrder } = get();
+    const { filterSortBy, filterSortOrder, filterSortSeed } = get();
     return invoke<Video[]>('db_fetch_all_for_shuffle', {
       filter: {
         filterSearch: get().filterSearch,
@@ -336,6 +342,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
         filterCollapseGroups: opts?.collapseGroups ?? get().filterCollapseGroups,
         filterSortBy,
         filterSortOrder,
+        filterSortSeed,
         currentPage: 1,
         pageSize: 999999,
       },
@@ -449,7 +456,9 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
   },
 
   setSort: async (sortBy: SortBy, sortOrder: SortOrder) => {
-    set({ filterSortBy: sortBy, filterSortOrder: sortOrder, currentPage: 1 });
+    // random は選ぶたびに混ぜ直す (もう一度選ぶ・「並べ直す」で別の順になる)
+    const filterSortSeed = sortBy === 'random' ? Math.floor(Math.random() * 2147483647) : get().filterSortSeed;
+    set({ filterSortBy: sortBy, filterSortOrder: sortOrder, filterSortSeed, currentPage: 1 });
     await get().fetchVideos();
   },
 
