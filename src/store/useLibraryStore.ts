@@ -577,6 +577,11 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
   },
 
   generateThumbnails: async () => {
+    // 取り込んだ項目のファイルの同一性を記録しておく (名前の変更・移動のあとも同じ項目として追えるように)。
+    // 起動時と取り込みのたびに呼ばれるので、ここでまとめて埋める
+    invoke('db_fill_file_identities').catch((e: unknown) => {
+      console.error('[generateThumbnails] ファイルの同一性の記録に失敗しました:', e);
+    });
     await generateThumbnailsWorker(get, set, async () => { await get().fetchVideos(); });
   },
 

@@ -1014,6 +1014,8 @@ fn move_video_path(conn: &rusqlite::Connection, video_id: i64, new_path: &str) -
         rusqlite::params![new_path, video_id],
     )
     .map_err(|e| e.to_string())?;
+    // 別のドライブへ移すと inode が変わるので、移した先のファイルで記録し直す
+    super::file_identity::record_identities_for_paths(&tx, &[new_path])?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(updated > 0)
 }

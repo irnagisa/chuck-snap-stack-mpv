@@ -5,8 +5,9 @@ use tauri::State;
 use tauri_plugin_notification::NotificationExt;
 
 use crate::commands::db_tags::build_category_hierarchy;
+use crate::commands::file_identity::{park_conflicting, record_identities_for_paths, relink_by_identity};
 use crate::commands::db_videos::{
-    delete_videos, escape_like_dir, media_type_for_path, remove_conflicting_videos,
+    delete_videos, escape_like_dir, media_type_for_path,
     ScanImportResult, RescanResult, VideoIdPath, WatcherCreate, WatcherRename,
 };
 use crate::commands::library::scan_dir_core;
@@ -349,6 +350,18 @@ async fn rescan_dirs(
         let mut dir_new_count: i64 = 0;
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         for chunk in scan.files.chunks(INSERT_BATCH_3) {
+            // ライブラリにまだ無いパスは、アプリを閉じている間に移した・名前を変えたものかもしれない。
+            // 同一性の記録と照らし合わせ、一致する項目があればそこへ移す (下の INSERT OR IGNORE は何もしない)
+            let known = existing_paths(&conn, chunk.iter().map(|f| f.path.as_str()))?;
+            let arrivals: Vec<(&str, &str)> = chunk
+                .iter()
+                .filter(|f| !known.contains(&f.path))
+                .map(|f| (f.path.as_str(), f.title.as_str()))
+                .collect();
+            if !arrivals.is_empty() {
+                relink_by_identity(&conn, &arrivals)?;
+            }
+
             let ph = chunk.iter().map(|_| "(?, ?, ?, 'inbox', 'import')").collect::<Vec<_>>().join(", ");
             let sql = format!(
                 "INSERT OR IGNORE INTO videos (path, title, media_type, status, source_type) VALUES {ph}"
@@ -436,6 +449,14 @@ async fn rescan_dirs(
                 mark_ids_missing(&conn, &missing_ids)?;
             }
         }
+    }
+
+    // 見つけたファイルの同一性を記録し直す (取り込んだもの・中身が変わったもの)
+    for (_, _, scan) in &dir_scan_results {
+        let paths: Vec<&str> = scan.files.iter().map(|f| f.path.as_str()).collect();
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        record_identities_for_paths(&tx, &paths)?;
+        tx.commit().map_err(|e| e.to_string())?;
     }
 
     // Step 5 (full rescan only): Delete videos not in any registered dir
@@ -556,9 +577,21 @@ fn apply_watcher_batch(
         }
     }
 
+    // 同一性の記録で、現れたファイルを項目に結び付ける。名前の入れ替え・連番のずらしのように
+    // イベントだけでは組が分からないものや、別の名前で戻ってきた「見つからない」もここで追える
+    let arrivals: Vec<(&str, &str)> = renames
+        .iter()
+        .map(|r| (r.new_path.as_str(), r.title.as_str()))
+        .chain(creates.iter().map(|c| (c.path.as_str(), c.title.as_str())))
+        .collect();
+    let relinked = relink_by_identity(conn, &arrivals)?;
+
     // Renames
     let mut extra_creates: Vec<WatcherCreate> = Vec::new();
     for r in renames {
+        if relinked.contains(&r.new_path) {
+            continue;
+        }
         let video_id: Option<i64> = conn
             .query_row("SELECT id FROM videos WHERE path = ?1", [&r.old_path], |row| row.get(0))
             .optional()
@@ -570,7 +603,8 @@ fn apply_watcher_batch(
             });
             continue;
         };
-        remove_conflicting_videos(conn, &r.new_path, video_id)?;
+        // 移る先に別の項目がいたら、消さずに「見つからない」にしてパスを空ける
+        park_conflicting(conn, &r.new_path, video_id)?;
         // 見つからなくなっていたものが、名前を変えて戻ってきたときも元に戻す
         conn.execute(
             "UPDATE videos SET path = ?1, title = ?2,
@@ -645,6 +679,9 @@ fn apply_watcher_batch(
         }
     }
 
+    // 次に名前が変わっても追えるよう、今のファイルの同一性を記録しておく
+    let arrival_paths: Vec<&str> = arrivals.iter().map(|(p, _)| *p).collect();
+    record_identities_for_paths(conn, &arrival_paths)?;
     tx.commit().map_err(|e| e.to_string())
 }
 
@@ -715,6 +752,28 @@ fn mark_missing_under_dir(conn: &rusqlite::Connection, dir: &str) -> Result<usiz
         rusqlite::params![prefix],
     )
     .map_err(|e| e.to_string())
+}
+
+/// `paths` のうち、もうライブラリにあるもの
+fn existing_paths<'a>(
+    conn: &rusqlite::Connection,
+    paths: impl Iterator<Item = &'a str>,
+) -> Result<std::collections::HashSet<String>, String> {
+    let paths: Vec<&str> = paths.collect();
+    let mut found = std::collections::HashSet::new();
+    for chunk in paths.chunks(499) {
+        let ph = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
+        let mut stmt = conn
+            .prepare(&format!("SELECT path FROM videos WHERE path IN ({ph})"))
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(chunk.iter()), |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for r in rows {
+            found.insert(r.map_err(|e| e.to_string())?);
+        }
+    }
+    Ok(found)
 }
 
 /// 同じパスに「見つからない」の項目があれば、戻ってきたものとして元に戻す (タグや評価はそのまま)。
@@ -794,7 +853,7 @@ fn rename_dir_prefix(conn: &rusqlite::Connection, old_dir: &str, new_dir: &str) 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+use super::*;
 
     // NFC 合成形の "が" (U+304C) と NFD 分解形の "か" + 濁点結合文字 (U+304B U+3099)
     const NFC_GA: &str = "\u{304C}";
@@ -957,6 +1016,104 @@ mod tests {
             .map(Result::unwrap)
             .collect();
         assert_eq!(rows, [(format!("{}/gone.mp4", other.display()), "missing".to_string())]);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(lib.parent().unwrap());
+    }
+
+    /// 一時フォルダの本物のファイルを項目にし、同一性を記録する
+    fn add_file(conn: &rusqlite::Connection, dir: &std::path::Path, name: &str, body: &[u8]) -> (i64, String) {
+        let path = dir.join(name).to_string_lossy().into_owned();
+        std::fs::write(&path, body).unwrap();
+        let id = add(conn, &path, "active");
+        record_identities_for_paths(conn, &[&path]).unwrap();
+        (id, path)
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("identity_batch_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watcher_swap_follows_the_files_with_the_events_fsevents_sends() {
+        let dir = temp_dir("swap");
+        let conn = watcher_db();
+        let (a, pa) = add_file(&conn, &dir, "a.mp4", b"aaaa");
+        let (b, pb) = add_file(&conn, &dir, "b.mp4", b"bb");
+        let ptmp = dir.join("tmp.mp4").to_string_lossy().into_owned();
+        std::fs::rename(&pa, &ptmp).unwrap();
+        std::fs::rename(&pb, &pa).unwrap();
+        std::fs::rename(&ptmp, &pb).unwrap();
+        // 実際に FSEvents から WatchState を通して届いた並び
+        let rename = WatcherRename { old_path: ptmp.clone(), new_path: pb.clone(), title: "b".into() };
+        apply_watcher_batch(&conn, &[create(&pa), create(&pb)], &[], &[rename]).unwrap();
+        assert_eq!(status_of(&conn, a), (pb.clone(), "active".to_string()));
+        assert_eq!(status_of(&conn, b), (pa.clone(), "active".to_string()));
+        assert_eq!(tag_count(&conn, a), 1);
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM videos", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watcher_shift_follows_the_files_with_the_events_fsevents_sends() {
+        let dir = temp_dir("shift");
+        let conn = watcher_db();
+        let (e1, p1) = add_file(&conn, &dir, "ep1.mp4", b"1");
+        let (e2, p2) = add_file(&conn, &dir, "ep2.mp4", b"22");
+        let (e3, p3) = add_file(&conn, &dir, "ep3.mp4", b"333");
+        let p4 = dir.join("ep4.mp4").to_string_lossy().into_owned();
+        std::fs::rename(&p3, &p4).unwrap();
+        std::fs::rename(&p2, &p3).unwrap();
+        std::fs::rename(&p1, &p2).unwrap();
+        let rename = WatcherRename { old_path: p1.clone(), new_path: p2.clone(), title: "ep2".into() };
+        apply_watcher_batch(&conn, &[create(&p2), create(&p3), create(&p4)], &[], &[rename]).unwrap();
+        assert_eq!(status_of(&conn, e1).0, p2);
+        assert_eq!(status_of(&conn, e2).0, p3);
+        assert_eq!(status_of(&conn, e3).0, p4);
+        // どれも消えず、新しい項目もできない
+        assert_eq!((tag_count(&conn, e1), tag_count(&conn, e2), tag_count(&conn, e3)), (1, 1, 1));
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM videos", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watcher_rename_onto_an_existing_item_parks_it_instead_of_deleting() {
+        // 同一性の記録が無い (Windows・記録する前) ときの名前の変更でも、移る先の項目は消さない
+        let conn = watcher_db();
+        let a = add(&conn, "/w/a.mp4", "active");
+        let b = add(&conn, "/w/b.mp4", "active");
+        let rename = WatcherRename { old_path: "/w/a.mp4".into(), new_path: "/w/b.mp4".into(), title: "b".into() };
+        apply_watcher_batch(&conn, &[], &[], &[rename]).unwrap();
+        assert_eq!(status_of(&conn, a).0, "/w/b.mp4");
+        assert_eq!(status_of(&conn, b), (format!("/w/b.mp4#{b}"), "missing".to_string()));
+        assert_eq!(tag_count(&conn, b), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rescan_follows_a_file_renamed_while_the_app_was_closed() {
+        let (lib, db) = rescan_fixture("renamed_closed");
+        let file = lib.join("a.mp4");
+        std::fs::write(&file, b"x").unwrap();
+        rescan_dirs(&db, None, None).await.unwrap();
+        let id = id_of(&db, &file);
+        add_tag(&db.conn().unwrap(), id);
+
+        std::fs::create_dir_all(lib.join("sub")).unwrap();
+        let moved = lib.join("sub/b.mp4");
+        std::fs::rename(&file, &moved).unwrap();
+        let r = rescan_dirs(&db, None, None).await.unwrap();
+        assert_eq!(r.new_count, 0);
+        let conn = db.conn().unwrap();
+        // 同じ項目のまま移る (新着かどうかもそのまま)
+        assert_eq!(status_of(&conn, id), (normalize_path_str(&moved.to_string_lossy()), "inbox".to_string()));
+        assert_eq!(tag_count(&conn, id), 1);
         drop(conn);
         let _ = std::fs::remove_dir_all(lib.parent().unwrap());
     }
