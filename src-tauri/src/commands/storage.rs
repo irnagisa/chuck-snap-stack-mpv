@@ -957,7 +957,7 @@ pub(crate) const DIR_FILTER: &str = "AND (:dir IS NULL OR REPLACE(videos.path, '
 /// `DIR_FILTER` の `:dir` に渡す LIKE のパターン (フォルダの中すべて)
 pub(crate) fn dir_pattern(dir: Option<&str>) -> Option<String> {
     dir.filter(|d| !d.trim().is_empty())
-        .map(|d| format!("{}/%", super::db_videos::escape_like_dir(d)))
+        .map(|d| format!("{}/%", crate::db::sql::escape_like_dir(d)))
 }
 
 /// `path` が `dir` の中 (サブフォルダも含む) にあるか。区切りは `\` と `/` を同じに扱う

@@ -505,6 +505,16 @@ pub async fn get_watching_paths(
     Ok(guard.keys().cloned().collect())
 }
 
+/// パスを正規化 (シンボリックリンク解決) して返す。解決できない場合は元パスをそのまま返す。
+/// フロントエンドが監視フォルダのパスを `start_watching` で使う形 (監視の一覧のキー) にそろえるのに使う
+#[tauri::command]
+pub async fn canonicalize_path(path: String) -> String {
+    tokio::fs::canonicalize(&path)
+        .await
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

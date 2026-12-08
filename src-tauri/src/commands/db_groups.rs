@@ -569,7 +569,7 @@ fn load_name_rows(conn: &Connection, dir: Option<&str>) -> rusqlite::Result<Vec<
     let map = |r: &rusqlite::Row<'_>| Ok(NameRow { video: video_from_row(r)?, group_id: r.get(VIDEO_COLUMN_COUNT)? });
     let rows = match dir {
         Some(d) => {
-            let pattern = format!("{}/%", super::db_videos::escape_like_dir(d));
+            let pattern = format!("{}/%", crate::db::sql::escape_like_dir(d));
             let mut stmt = conn.prepare(&format!("{base} AND REPLACE(v.path, '\\', '/') LIKE ?1 ESCAPE '!'"))?;
             let r = stmt.query_map([pattern], map)?.collect::<rusqlite::Result<Vec<_>>>()?;
             r
