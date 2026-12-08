@@ -224,7 +224,6 @@ pub fn run() {
             commands::db_videos::thumbnails::db_get_pending_thumbnails,
             commands::db_videos::thumbnails::db_update_thumbnails_batch,
             commands::db_videos::thumbnails::db_update_audio_only_batch,
-            commands::db_videos::thumbnails::db_reset_jpg_thumbnails,
             commands::db_videos::home::db_count_new_videos,
             commands::db_videos::home::db_get_recent_videos,
             commands::db_videos::home::db_get_last_viewed_video,
