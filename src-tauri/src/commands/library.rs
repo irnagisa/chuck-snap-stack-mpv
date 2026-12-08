@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::fs;
 
 use super::settings::SharedAppSettings;
-use super::utils::{normalize_path_str, resolve_unique_path, validate_image_output_path, validate_media_path, validate_path, validate_text_path, validate_video_path};
+use super::utils::{media_type_for_ext, normalize_path_str, AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, resolve_unique_path, validate_image_output_path, validate_media_path, validate_path, validate_text_path, validate_video_path};
 use super::webp_thumb::{ffmpeg_to_webp, write_webp};
 use crate::db::DbState;
 
@@ -31,9 +31,6 @@ pub struct ThumbnailResult {
     pub has_audio: bool,
 }
 
-const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "webm", "avi", "mov", "m4v", "flv", "wmv", "mpg", "mpeg", "media"];
-const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "aac", "wav", "ogg", "opus", "m4a", "wma"];
-const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp", "tiff", "heic", "avif"];
 
 /// WebP RIFF ヘッダー先頭 24 バイトを読んでアニメーション WebP か判定する。
 /// VP8X チャンクのフラグビット 1 (Animation) が立っていれば true。
@@ -132,13 +129,7 @@ pub fn scan_dir_core(path: &str) -> ScanResult {
             .and_then(|e| e.to_str())
             .map(|e| e.to_lowercase())
             .unwrap_or_default();
-        let media_type = if VIDEO_EXTENSIONS.contains(&ext.as_str()) {
-            "video"
-        } else if AUDIO_EXTENSIONS.contains(&ext.as_str()) {
-            "audio"
-        } else if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
-            "image"
-        } else {
+        let Some(media_type) = media_type_for_ext(&ext) else {
             skipped_count += 1;
             continue;
         };
