@@ -230,10 +230,14 @@ fn escape_like(s: &str) -> String {
 
 /// 検索の 1 語に合う条件。題名・パス・タグ名・カテゴリ名のどれかに含む。`?` は同じ値を 4 つ渡す
 /// title は NULL のことがあるので COALESCE する (NULL だと `NOT (…)` が真にならず除外の語で消えてしまう)
+///
+/// タグ名・カテゴリ名は行ごとに調べず、語に合うタグ・カテゴリを先に 1 回だけ探して ID で照らし合わせる
+/// (相関しない IN の副問い合わせは SQLite が 1 回だけ評価する)。タグ・カテゴリは動画より桁違いに少ないので速い。
+/// category_id が NULL だと `IN` が NULL になり除外の語で消えてしまうので、0 (使われない ID) に置き換える
 const SEARCH_TERM_CONDITION: &str = "(COALESCE(v.title, '') LIKE ? ESCAPE '!' OR v.path LIKE ? ESCAPE '!' \
-     OR EXISTS (SELECT 1 FROM video_tags vt JOIN tags t ON t.id = vt.tag_id \
-                WHERE vt.video_id = v.id AND t.name LIKE ? ESCAPE '!') \
-     OR EXISTS (SELECT 1 FROM categories c WHERE c.id = v.category_id AND c.name LIKE ? ESCAPE '!'))";
+     OR v.id IN (SELECT vt.video_id FROM video_tags vt \
+                 WHERE vt.tag_id IN (SELECT t.id FROM tags t WHERE t.name LIKE ? ESCAPE '!')) \
+     OR COALESCE(v.category_id, 0) IN (SELECT c.id FROM categories c WHERE c.name LIKE ? ESCAPE '!'))";
 
 /// 検索欄の 1 語。`-` で始まる語は「含まないもの」
 #[derive(Debug, PartialEq)]
@@ -1584,6 +1588,55 @@ mod tests {
 
     // ── search ───────────────────────────────────────────────────────────────
 
+    /// 検索の速さを件数ごとに測る (1 万〜10 万件)。SQLite も最適化して動くよう --release で:
+    /// `cargo test --release --lib bench_search -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_search() {
+        use std::time::Instant;
+        let words = ["猫", "犬", "旅行", "ライブ", "まとめ", "2023", "2024", "vlog", "music", "ゲーム実況", "料理", "風景"];
+        for n in [10_000usize, 50_000, 100_000] {
+            let conn = setup();
+            let tx = conn.unchecked_transaction().unwrap();
+            for t in 0..2000 { tx.execute("INSERT INTO tags (name) VALUES (?1)", [format!("タグ{t}")]).unwrap(); }
+            for c in 0..50 { tx.execute("INSERT INTO categories (name) VALUES (?1)", [format!("カテゴリ{c}")]).unwrap(); }
+            let mut seed: u64 = 1;
+            let mut rnd = |m: usize| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 33) as usize) % m };
+            for i in 0..n {
+                let title = format!("{} {} 第{}回 {}", words[rnd(words.len())], words[rnd(words.len())], i % 300, words[rnd(words.len())]);
+                let path = format!("/Users/someone/Movies/ライブラリ/{}/{}/{title} {i}.mp4", words[rnd(words.len())], 2015 + rnd(10));
+                tx.execute("INSERT INTO videos (path, title, category_id, status) VALUES (?1, ?2, ?3, 'active')",
+                    rusqlite::params![path, title, (rnd(50) + 1) as i64]).unwrap();
+                let id = tx.last_insert_rowid();
+                for _ in 0..5 { tx.execute("INSERT OR IGNORE INTO video_tags VALUES (?1, ?2)", rusqlite::params![id, (rnd(2000) + 1) as i64]).unwrap(); }
+            }
+            tx.commit().unwrap();
+            for q in ["", "猫", "旅行 2024", "ゲーム実況", "タグ123", "-猫 旅行", "存在しない語"] {
+                let mut json = serde_json::json!({
+                    "filterSearch": q, "filterCategoryId": null, "filterTagIds": [],
+                    "filterTagMode": "and", "filterMinRating": 0, "filterHasAudio": null,
+                    "filterMinDuration": 0.0, "filterMaxDuration": null, "filterWatchedStatus": "all",
+                    "filterWatchDir": null, "filterMediaType": "all", "filterAv1": "all",
+                    "filterSortBy": "created_at", "filterSortOrder": "desc",
+                    "currentPage": 1, "pageSize": 100,
+                });
+                json["filterSearch"] = serde_json::json!(q);
+                let filter: super::VideoFilter = serde_json::from_value(json).unwrap();
+                let runs = 5;
+                let t0 = Instant::now();
+                let mut total = 0i64;
+                for _ in 0..runs {
+                    let (w, p) = super::build_where_clause(&conn, &filter);
+                    let source = super::video_source(&w, false);
+                    total = conn.query_row(&format!("SELECT COUNT(*) FROM {source}"), rusqlite::params_from_iter(p.iter()), |r| r.get(0)).unwrap();
+                    let mut stmt = conn.prepare(&format!("SELECT v.id FROM {source} ORDER BY v.created_at DESC, v.id DESC LIMIT 100")).unwrap();
+                    let _: Vec<i64> = stmt.query_map(rusqlite::params_from_iter(p.iter()), |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+                }
+                eprintln!("n={n:>6} q={q:<12} hits={total:>6} {:>7.1} ms", t0.elapsed().as_secs_f64() * 1000.0 / runs as f64);
+            }
+        }
+    }
+
     fn search(conn: &Connection, q: &str) -> Vec<String> {
         filtered_paths_with(conn, serde_json::json!({ "filterSearch": q }))
     }
@@ -1621,6 +1674,24 @@ mod tests {
         assert_eq!(search(&conn, "猫 -2024"), ["/v/猫 2023.mp4", "/v/clip.mp4"]);
         assert_eq!(search(&conn, "-猫"), Vec::<String>::new());
         assert_eq!(search(&conn, "   ").len(), 3);
+    }
+
+    #[test]
+    fn excluding_a_tag_or_category_keeps_videos_without_them() {
+        // カテゴリもタグも無い動画は、除外の語で消えない (category_id が NULL でも)
+        let conn = setup();
+        conn.execute("INSERT INTO categories (name) VALUES ('旅行')", []).unwrap();
+        let cat = conn.last_insert_rowid();
+        let tagged = insert_video(&conn, "/v/a.mp4");
+        let in_cat = insert_video(&conn, "/v/b.mp4");
+        insert_video(&conn, "/v/plain.mp4");
+        let tag = insert_tag(&conn, "猫");
+        conn.execute("INSERT INTO video_tags (video_id, tag_id) VALUES (?1, ?2)", [tagged, tag]).unwrap();
+        conn.execute("UPDATE videos SET category_id = ?1 WHERE id = ?2", [cat, in_cat]).unwrap();
+
+        assert_eq!(search(&conn, "-猫"), ["/v/b.mp4", "/v/plain.mp4"]);
+        assert_eq!(search(&conn, "-旅行"), ["/v/a.mp4", "/v/plain.mp4"]);
+        assert_eq!(search(&conn, "-猫 -旅行"), ["/v/plain.mp4"]);
     }
 
     #[test]
