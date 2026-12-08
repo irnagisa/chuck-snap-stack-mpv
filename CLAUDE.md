@@ -385,6 +385,9 @@ const result = await invoke<ReturnType>('command_name', { param: 'value' });
 | `ai-model://download-progress` | `{percent}` | AI モデルダウンロード進捗 |
 | `video-file-created` | `{path}` | ウォッチャー: ファイル追加検知 |
 | `video-file-removed` | `{path}` | ウォッチャー: ファイル削除検知 |
+| `video-file-renamed` | `{old_path, new_path, title}` | ウォッチャー: ファイルの名前の変更・監視フォルダ内の移動 |
+| `video-dir-renamed` | `{old_dir, new_dir}` | ウォッチャー: 監視フォルダ内のフォルダの名前の変更・移動 (中のパスをまとめて付け替える) |
+| `video-dir-removed` | `dir` | ウォッチャー: 監視フォルダ内のフォルダを外へ移した・ゴミ箱へ入れた (中を「見つからない」にする) |
 
 ```rust
 // Rust 側: app.emit でイベント送信
@@ -411,6 +414,12 @@ unlisten();
 
 `notify` クレートでメディアフォルダを監視。`start_watching` / `stop_watching` コマンドで制御。
 イベント: `video-file-created` / `video-file-removed` → `useWatcher` フックで DB に反映。
+
+- 追加は書き込みが終わってから送る (サイズと更新日時が 3 秒変わらなくなるまで待つ)。コピー・ダウンロードの途中を取り込まないため
+- 名前の変更は OS で届き方が違う (macOS は変更前と変更後が別々の `RenameMode::Any`、Windows は `From` → `To`、Linux はそれに `Both` も)。`watcher::WatchState` が組にして `video-file-renamed` / `video-dir-renamed` にする。組にならない変更前の側 (ゴミ箱へ入れたときも) は削除 (フォルダなら `video-dir-removed`)、変更後の側は追加
+- 監視で届いた削除・再スキャン (`db_rescan_all_dirs`) で見つからないファイルは、項目を消さず `status = 'missing'` にする (外付けドライブの抜き差し・ゴミ箱から戻すことがあるため)。同じパスに追加・名前の変更・再スキャンで戻ってきたら `active` に戻す (タグや評価はそのまま)。再スキャンは登録外のフォルダの項目を消すが、`missing` は残す (外れたドライブの監視フォルダを外した後でも戻せるように)
+- 削除が届いてもパスにファイルがあれば送らない (FSEvents は作成・削除の印をまとめて送るため。消すとタグや評価も消える)
+- `useWatcher` はライブラリへの反映を届いた順に 1 つずつ行う
 
 ## 注意事項
 

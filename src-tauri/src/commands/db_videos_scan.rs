@@ -264,6 +264,15 @@ pub async fn db_rescan_all_dirs(
     target_dir: Option<String>,
     download_dir: Option<String>,
 ) -> Result<RescanResult, String> {
+    rescan_dirs(&state, target_dir, download_dir).await
+}
+
+/// 監視フォルダを読み直してライブラリに合わせる (`db_rescan_all_dirs` の中身)
+async fn rescan_dirs(
+    state: &DbState,
+    target_dir: Option<String>,
+    download_dir: Option<String>,
+) -> Result<RescanResult, String> {
     // watch_dirs.path / videos.path は NFC 正規化済みで保存されているため、
     // 比較に使う入力パスも同じ形式に揃える
     let target_dir = target_dir.map(|d| normalize_path_str(&d));
@@ -354,6 +363,8 @@ pub async fn db_rescan_all_dirs(
                 .execute(&sql, rusqlite::params_from_iter(params.iter()))
                 .map_err(|e| e.to_string())?;
             dir_new_count += affected as i64;
+            let paths: Vec<&str> = chunk.iter().map(|f| f.path.as_str()).collect();
+            restore_missing_paths(&conn, &paths)?;
         }
         tx.commit().map_err(|e| e.to_string())?;
         total_new_count += dir_new_count;
@@ -376,7 +387,8 @@ pub async fn db_rescan_all_dirs(
         }
     }
 
-    // Step 4: Delete missing files in scanned dirs
+    // Step 4: Mark missing files in scanned dirs
+    // 消さずに「見つからない」にする (ゴミ箱から戻す・別の場所から戻すことがあるため)。
     // アクセス可能なディレクトリのみ対象（ドライブ未接続時はスキップしてデータ保護）
     {
         let accessible_dirs: Vec<&(String, bool)> = dirs_to_scan
@@ -421,12 +433,14 @@ pub async fn db_rescan_all_dirs(
                 .map(|(id, _)| *id)
                 .collect();
             if !missing_ids.is_empty() {
-                delete_video_ids_tx(&conn, &missing_ids)?;
+                mark_ids_missing(&conn, &missing_ids)?;
             }
         }
     }
 
     // Step 5 (full rescan only): Delete videos not in any registered dir
+    // 「見つからない」は残す。外付けドライブが外れて監視フォルダを外したとき (db_mark_dir_missing) の項目で、
+    // つなぎ直して登録し直せば戻せるため。自分で監視フォルダを外したときは db_remove_watch_dir が先に消している
     if target_dir.is_none() && !dirs_to_scan.is_empty() {
         let mut trusted_dirs: Vec<String> = dirs_to_scan.iter().map(|(d, _)| d.clone()).collect();
         if let Some(ref dl) = download_dir {
@@ -444,7 +458,7 @@ pub async fn db_rescan_all_dirs(
             .collect();
         let reg_sql = registered_conditions.join(" OR ");
         let unregistered_ids: Vec<i64> = {
-            let sql = format!("SELECT id FROM videos WHERE NOT ({reg_sql})");
+            let sql = format!("SELECT id FROM videos WHERE status != 'missing' AND NOT ({reg_sql})");
             let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
             let x = stmt.query_map(rusqlite::params_from_iter(reg_params.iter()), |r| r.get(0))
                 .map_err(|e| e.to_string())?
@@ -511,35 +525,40 @@ pub async fn db_batch_watcher_update(
         .collect();
 
     let conn = state.conn()?;
+    apply_watcher_batch(&conn, &creates, &removes, &renames)
+}
 
-    // Removals
+/// 監視で届いた変更をライブラリに反映する (`db_batch_watcher_update` の中身)
+fn apply_watcher_batch(
+    conn: &rusqlite::Connection,
+    creates: &[WatcherCreate],
+    removes: &[String],
+    renames: &[WatcherRename],
+) -> Result<(), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let conn: &rusqlite::Connection = &tx;
+
+    // Removals: 消さずに「見つからない」にする。外付けドライブを外したとき・ゴミ箱へ入れたときなど、
+    // 戻ってくることがあるため (戻ってきたら下の Creates / Renames で元に戻す)
     if !removes.is_empty() {
         let batch_size = 499;
-        let mut remove_ids: Vec<i64> = Vec::new();
         for chunk in removes.chunks(batch_size) {
             let ph = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
             let params: Vec<rusqlite::types::Value> = chunk
                 .iter()
                 .map(|p| rusqlite::types::Value::Text(p.clone()))
                 .collect();
-            let mut stmt = conn
-                .prepare(&format!("SELECT id FROM videos WHERE path IN ({ph})"))
-                .map_err(|e| e.to_string())?;
-            let ids: Vec<i64> = stmt
-                .query_map(rusqlite::params_from_iter(params.iter()), |r| r.get(0))
-                .map_err(|e| e.to_string())?
-                .collect::<rusqlite::Result<_>>()
-                .map_err(|e| e.to_string())?;
-            remove_ids.extend(ids);
-        }
-        if !remove_ids.is_empty() {
-            delete_video_ids_tx(&conn, &remove_ids)?;
+            conn.execute(
+                &format!("UPDATE videos SET status = 'missing' WHERE path IN ({ph})"),
+                rusqlite::params_from_iter(params.iter()),
+            )
+            .map_err(|e| e.to_string())?;
         }
     }
 
     // Renames
     let mut extra_creates: Vec<WatcherCreate> = Vec::new();
-    for r in &renames {
+    for r in renames {
         let video_id: Option<i64> = conn
             .query_row("SELECT id FROM videos WHERE path = ?1", [&r.old_path], |row| row.get(0))
             .optional()
@@ -551,9 +570,12 @@ pub async fn db_batch_watcher_update(
             });
             continue;
         };
-        remove_conflicting_videos(&conn, &r.new_path, video_id)?;
+        remove_conflicting_videos(conn, &r.new_path, video_id)?;
+        // 見つからなくなっていたものが、名前を変えて戻ってきたときも元に戻す
         conn.execute(
-            "UPDATE videos SET path = ?1, title = ?2 WHERE id = ?3",
+            "UPDATE videos SET path = ?1, title = ?2,
+                    status = CASE WHEN status = 'missing' THEN 'active' ELSE status END
+             WHERE id = ?3",
             rusqlite::params![r.new_path, r.title, video_id],
         )
         .map_err(|e| e.to_string())?;
@@ -580,6 +602,9 @@ pub async fn db_batch_watcher_update(
             }
             conn.execute(&sql, rusqlite::params_from_iter(params.iter()))
                 .map_err(|e| e.to_string())?;
+
+            let paths: Vec<&str> = chunk.iter().map(|f| f.path.as_str()).collect();
+            restore_missing_paths(conn, &paths)?;
         }
 
         // Check if any watch dir has use_dir_as_category=1
@@ -615,12 +640,12 @@ pub async fn db_batch_watcher_update(
                         .map_err(|e| e.to_string())?;
                     x
                 };
-                let _ = assign_categories_for_ids(&conn, &new_ids, &watch_dirs);
+                let _ = assign_categories_for_ids(conn, &new_ids, &watch_dirs);
             }
         }
     }
 
-    Ok(())
+    tx.commit().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -663,16 +688,66 @@ pub async fn db_mark_dir_missing(
 ) -> Result<(), String> {
     let dir_path = normalize_path_str(&dir_path);
     let conn = state.conn()?;
-    let like_pattern = format!("{}/", dir_path.trim_end_matches('/'));
-    conn.execute(
-        "UPDATE videos SET status = 'missing' WHERE path LIKE ? || '%'",
-        rusqlite::params![like_pattern],
-    ).map_err(|e| e.to_string())?;
-    conn.execute(
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    mark_missing_under_dir(&tx, &dir_path)?;
+    tx.execute(
         "DELETE FROM watch_dirs WHERE path = ?",
         rusqlite::params![dir_path],
     ).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// 監視フォルダの中のフォルダが外へ移された・ゴミ箱へ入れられたとき、中の動画を「見つからない」にする。
+/// 変わった件数を返す
+#[tauri::command]
+pub async fn db_mark_dir_paths_missing(state: State<'_, DbState>, dir: String) -> Result<usize, String> {
+    let dir = normalize_path_str(&dir);
+    let conn = state.conn()?;
+    mark_missing_under_dir(&conn, &dir)
+}
+
+/// `dir` の下にある動画を「見つからない」にする。もう「見つからない」のものは数えない
+fn mark_missing_under_dir(conn: &rusqlite::Connection, dir: &str) -> Result<usize, String> {
+    let prefix = dir_prefix(dir);
+    conn.execute(
+        "UPDATE videos SET status = 'missing'
+         WHERE status != 'missing' AND SUBSTR(path, 1, LENGTH(?1)) = ?1",
+        rusqlite::params![prefix],
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// 同じパスに「見つからない」の項目があれば、戻ってきたものとして元に戻す (タグや評価はそのまま)。
+/// 元が新着だったかは覚えていないので `active` にする
+fn restore_missing_paths(conn: &rusqlite::Connection, paths: &[&str]) -> Result<(), String> {
+    for chunk in paths.chunks(499) {
+        let ph = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
+        conn.execute(
+            &format!("UPDATE videos SET status = 'active' WHERE status = 'missing' AND path IN ({ph})"),
+            rusqlite::params_from_iter(chunk.iter()),
+        )
+        .map_err(|e| e.to_string())?;
+    }
     Ok(())
+}
+
+fn mark_ids_missing(conn: &rusqlite::Connection, ids: &[i64]) -> Result<(), String> {
+    for chunk in ids.chunks(499) {
+        let ph = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
+        conn.execute(
+            &format!("UPDATE videos SET status = 'missing' WHERE id IN ({ph})"),
+            rusqlite::params_from_iter(chunk.iter()),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// フォルダの下のパスの先頭 (区切り文字まで)。LIKE だとフォルダ名の `_` `%` が何にでも合ってしまうので、
+/// これと先頭の文字列を比べる
+fn dir_prefix(dir: &str) -> String {
+    let sep = std::path::MAIN_SEPARATOR;
+    format!("{}{sep}", dir.trim_end_matches(sep))
 }
 
 #[tauri::command]
@@ -684,17 +759,37 @@ pub async fn db_rename_watch_dir(
     let old_path = normalize_path_str(&old_path);
     let new_path = normalize_path_str(&new_path);
     let conn = state.conn()?;
-    let old_prefix = format!("{}/", old_path.trim_end_matches('/'));
-    let new_prefix = format!("{}/", new_path.trim_end_matches('/'));
-    conn.execute(
-        "UPDATE videos SET path = ? || SUBSTR(path, LENGTH(?) + 1) WHERE path LIKE ? || '%'",
-        rusqlite::params![new_prefix, old_prefix, old_prefix],
-    ).map_err(|e| e.to_string())?;
-    conn.execute(
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    rename_dir_prefix(&tx, &old_path, &new_path)?;
+    tx.execute(
         "UPDATE watch_dirs SET path = ? WHERE path = ?",
         rusqlite::params![new_path, old_path],
     ).map_err(|e| e.to_string())?;
-    Ok(())
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// 監視フォルダの中のフォルダの名前が変わった・フォルダが移されたとき、中の動画のパスを付け替える
+#[tauri::command]
+pub async fn db_rename_dir_paths(
+    state: State<'_, DbState>,
+    old_dir: String,
+    new_dir: String,
+) -> Result<usize, String> {
+    let old_dir = normalize_path_str(&old_dir);
+    let new_dir = normalize_path_str(&new_dir);
+    let conn = state.conn()?;
+    rename_dir_prefix(&conn, &old_dir, &new_dir)
+}
+
+/// `old_dir` の下にある動画のパスを `new_dir` の下へ付け替える。付け替えた件数を返す
+fn rename_dir_prefix(conn: &rusqlite::Connection, old_dir: &str, new_dir: &str) -> Result<usize, String> {
+    let old_prefix = dir_prefix(old_dir);
+    let new_prefix = dir_prefix(new_dir);
+    conn.execute(
+        "UPDATE videos SET path = ?1 || SUBSTR(path, LENGTH(?2) + 1) WHERE SUBSTR(path, 1, LENGTH(?2)) = ?2",
+        rusqlite::params![new_prefix, old_prefix],
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -704,6 +799,184 @@ mod tests {
     // NFC 合成形の "が" (U+304C) と NFD 分解形の "か" + 濁点結合文字 (U+304B U+3099)
     const NFC_GA: &str = "\u{304C}";
     const NFD_GA: &str = "\u{304B}\u{3099}";
+
+    fn watcher_db() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::schema::init_db(&conn).unwrap();
+        conn
+    }
+
+    fn add(conn: &rusqlite::Connection, path: &str, status: &str) -> i64 {
+        conn.execute("INSERT INTO videos (path, status) VALUES (?1, ?2)", [path, status]).unwrap();
+        let id = conn.last_insert_rowid();
+        add_tag(conn, id);
+        id
+    }
+
+    fn add_tag(conn: &rusqlite::Connection, id: i64) {
+        conn.execute("INSERT INTO tags (name) VALUES (?1)", [format!("tag{id}")]).unwrap();
+        conn.execute("INSERT INTO video_tags (video_id, tag_id) VALUES (?1, ?2)", [id, conn.last_insert_rowid()])
+            .unwrap();
+    }
+
+    fn status_of(conn: &rusqlite::Connection, id: i64) -> (String, String) {
+        conn.query_row("SELECT path, status FROM videos WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+    }
+
+    fn tag_count(conn: &rusqlite::Connection, id: i64) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM video_tags WHERE video_id = ?1", [id], |r| r.get(0)).unwrap()
+    }
+
+    fn create(path: &str) -> WatcherCreate {
+        WatcherCreate { path: path.to_string(), title: "t".to_string() }
+    }
+
+    #[test]
+    fn watcher_remove_marks_missing_and_keeps_tags() {
+        let conn = watcher_db();
+        let id = add(&conn, "/w/a.mp4", "active");
+        apply_watcher_batch(&conn, &[], &["/w/a.mp4".to_string()], &[]).unwrap();
+        assert_eq!(status_of(&conn, id), ("/w/a.mp4".to_string(), "missing".to_string()));
+        assert_eq!(tag_count(&conn, id), 1);
+    }
+
+    #[test]
+    fn watcher_create_at_a_missing_path_restores_it() {
+        let conn = watcher_db();
+        let id = add(&conn, "/w/a.mp4", "missing");
+        apply_watcher_batch(&conn, &[create("/w/a.mp4")], &[], &[]).unwrap();
+        assert_eq!(status_of(&conn, id).1, "active");
+        assert_eq!(tag_count(&conn, id), 1);
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM videos", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn watcher_create_does_not_touch_other_statuses() {
+        let conn = watcher_db();
+        let inbox = add(&conn, "/w/new.mp4", "inbox");
+        apply_watcher_batch(&conn, &[create("/w/new.mp4"), create("/w/other.mp4")], &[], &[]).unwrap();
+        assert_eq!(status_of(&conn, inbox).1, "inbox");
+        let other: String =
+            conn.query_row("SELECT status FROM videos WHERE path = '/w/other.mp4'", [], |r| r.get(0)).unwrap();
+        assert_eq!(other, "inbox");
+    }
+
+    #[test]
+    fn watcher_rename_of_a_missing_item_restores_it() {
+        let conn = watcher_db();
+        let id = add(&conn, "/w/a.mp4", "missing");
+        let rename = WatcherRename { old_path: "/w/a.mp4".into(), new_path: "/w/b.mp4".into(), title: "b".into() };
+        apply_watcher_batch(&conn, &[], &[], &[rename]).unwrap();
+        assert_eq!(status_of(&conn, id), ("/w/b.mp4".to_string(), "active".to_string()));
+    }
+
+    #[test]
+    fn mark_missing_under_dir_only_touches_that_dir() {
+        let conn = watcher_db();
+        let inside = add(&conn, "/w/a_b/x.mp4", "inbox");
+        let deep = add(&conn, "/w/a_b/sub/y.mp4", "active");
+        let similar = add(&conn, "/w/aXb/z.mp4", "active");
+        let sibling = add(&conn, "/w/a_bc/w.mp4", "active");
+        assert_eq!(mark_missing_under_dir(&conn, "/w/a_b").unwrap(), 2);
+        assert_eq!(status_of(&conn, inside).1, "missing");
+        assert_eq!(status_of(&conn, deep).1, "missing");
+        assert_eq!(status_of(&conn, similar).1, "active");
+        assert_eq!(status_of(&conn, sibling).1, "active");
+        // もう「見つからない」なら数えない
+        assert_eq!(mark_missing_under_dir(&conn, "/w/a_b").unwrap(), 0);
+    }
+
+    /// 一時フォルダに監視フォルダと DB を作る。戻り値の 1 つ目は監視フォルダ (NFC 済み)
+    fn rescan_fixture(name: &str) -> (std::path::PathBuf, DbState) {
+        let root = std::env::temp_dir().join(format!("rescan_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lib = root.join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let lib = std::fs::canonicalize(&lib).unwrap();
+        let db = DbState::open(&root.join("db.sqlite")).unwrap();
+        db.conn()
+            .unwrap()
+            .execute("INSERT INTO watch_dirs (path) VALUES (?1)", [normalize_path_str(&lib.to_string_lossy())])
+            .unwrap();
+        (lib, db)
+    }
+
+    fn id_of(db: &DbState, path: &std::path::Path) -> i64 {
+        db.conn()
+            .unwrap()
+            .query_row("SELECT id FROM videos WHERE path = ?1", [normalize_path_str(&path.to_string_lossy())], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn rescan_marks_vanished_files_missing_and_restores_them() {
+        let (lib, db) = rescan_fixture("restore");
+        let file = lib.join("a.mp4");
+        std::fs::write(&file, b"x").unwrap();
+        rescan_dirs(&db, None, None).await.unwrap();
+        let id = id_of(&db, &file);
+        add_tag(&db.conn().unwrap(), id);
+
+        // ゴミ箱へ入れた: 消さずに「見つからない」
+        std::fs::rename(&file, lib.parent().unwrap().join("trash.mp4")).unwrap();
+        rescan_dirs(&db, None, None).await.unwrap();
+        assert_eq!(status_of(&db.conn().unwrap(), id).1, "missing");
+        assert_eq!(tag_count(&db.conn().unwrap(), id), 1);
+
+        // 戻した: 元に戻る (新しい項目にならない)
+        std::fs::rename(lib.parent().unwrap().join("trash.mp4"), &file).unwrap();
+        let r = rescan_dirs(&db, None, None).await.unwrap();
+        assert_eq!(r.new_count, 0);
+        assert_eq!(status_of(&db.conn().unwrap(), id).1, "active");
+        assert_eq!(tag_count(&db.conn().unwrap(), id), 1);
+        let _ = std::fs::remove_dir_all(lib.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn rescan_keeps_missing_items_of_an_unregistered_dir() {
+        // 外付けドライブが外れて監視フォルダを外した (db_mark_dir_missing) 後の再スキャンでも消さない
+        let (lib, db) = rescan_fixture("unregistered");
+        let other = lib.parent().unwrap().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        {
+            let conn = db.conn().unwrap();
+            add(&conn, &format!("{}/gone.mp4", other.display()), "missing");
+            add(&conn, &format!("{}/stale.mp4", other.display()), "active");
+        }
+        rescan_dirs(&db, None, None).await.unwrap();
+        let conn = db.conn().unwrap();
+        let rows: Vec<(String, String)> = conn
+            .prepare("SELECT path, status FROM videos ORDER BY path")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows, [(format!("{}/gone.mp4", other.display()), "missing".to_string())]);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(lib.parent().unwrap());
+    }
+
+    #[test]
+    fn rename_dir_prefix_moves_only_paths_under_the_dir() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE videos (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE)").unwrap();
+        for p in ["/lib/a_b/x.mp4", "/lib/a_b/sub/y.mp4", "/lib/aXb/z.mp4", "/lib/a_bc/w.mp4", "/lib/a_b.mp4"] {
+            conn.execute("INSERT INTO videos (path) VALUES (?1)", [p]).unwrap();
+        }
+        let n = rename_dir_prefix(&conn, "/lib/a_b", "/lib/new").unwrap();
+        assert_eq!(n, 2);
+        let mut stmt = conn.prepare("SELECT path FROM videos ORDER BY path").unwrap();
+        let paths: Vec<String> = stmt.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(
+            paths,
+            ["/lib/aXb/z.mp4", "/lib/a_b.mp4", "/lib/a_bc/w.mp4", "/lib/new/sub/y.mp4", "/lib/new/x.mp4"]
+        );
+    }
 
     #[test]
     fn get_relative_dir_path_matches_root_directly() {
