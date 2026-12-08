@@ -9,6 +9,7 @@ pub mod db_tags;
 pub mod db_videos;
 pub mod db_videos_scan;
 pub mod download;
+pub mod file_identity;
 pub mod fs_clone;
 pub mod library;
 pub mod loudness;

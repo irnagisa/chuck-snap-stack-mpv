@@ -76,6 +76,7 @@ chuck-snap-stack/
 │   │   │   ├── storage.rs      # 容量の内訳・整理候補・サムネイルの掃除・ゴミ箱と退避フォルダ
 │   │   │   ├── storage_duplicates.rs # 整理画面の重複検出 (中身の一致 + pHash)。抜き出しのハッシュは DB に取っておく。APFS のクローンは空く容量から除く
 │   │   │   ├── storage_leftovers.rs # 途中で止まったダウンロード・変換・AI モデル取得の残りファイル
+│   │   │   ├── file_identity.rs # ファイルの同一性 (デバイス番号と inode) の記録。名前の入れ替え・連番のずらし・閉じている間の移動を追う
 │   │   │   ├── fs_clone.rs     # APFS のクローン情報 (共有していない容量・clone id、macOS の getattrlist)
 │   │   │   ├── db_export.rs    # バックアップ・エクスポート
 │   │   │   ├── download.rs     # HTTP ダウンロード
@@ -168,6 +169,16 @@ CREATE TABLE media_loudness (
   peak_db      REAL,                -- 最大の標本値 (dBFS)
   sampled      INTEGER NOT NULL DEFAULT 0,  -- 1 = 何か所かを読んだだけの見積もり (10 分以上の動画)
   measured_at  TEXT
+);
+
+-- ファイルの同一性。名前の変更・移動のあとも項目を同じファイルに結び付ける。
+-- キャッシュと違いファイルが消えた後では取り直せないので消さない
+CREATE TABLE media_file_identity (
+  video_id     INTEGER PRIMARY KEY,   -- ON DELETE CASCADE
+  dev          INTEGER NOT NULL,      -- デバイス番号 (st_dev)
+  ino          INTEGER NOT NULL,      -- inode (st_ino)。(dev, ino) に索引
+  identity_key TEXT NOT NULL,         -- 記録したときの「サイズ:更新日時(ns)」。inode と合わせて一致したときだけ同じファイルとみなす
+  recorded_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- グループ (シリーズ・同じ内容の別パターン)。ライブラリでは代表の 1 件にまとめて表示できる
@@ -420,6 +431,9 @@ unlisten();
 - 監視で届いた削除・再スキャン (`db_rescan_all_dirs`) で見つからないファイルは、項目を消さず `status = 'missing'` にする (外付けドライブの抜き差し・ゴミ箱から戻すことがあるため)。同じパスに追加・名前の変更・再スキャンで戻ってきたら `active` に戻す (タグや評価はそのまま)。再スキャンは登録外のフォルダの項目を消すが、`missing` は残す (外れたドライブの監視フォルダを外した後でも戻せるように)
 - 削除が届いてもパスにファイルがあれば送らない (FSEvents は作成・削除の印をまとめて送るため。消すとタグや評価も消える)
 - `useWatcher` はライブラリへの反映を届いた順に 1 つずつ行う
+- 名前の入れ替え (a→tmp、b→a、tmp→b) や連番のずらしは、同じパスの「消えた」「現れた」が 1 つのイベントにまとまって届くのでイベントでは組にできない。監視の反映と再スキャンで、現れたファイルの同一性 (`file_identity::relink_by_identity`) を `media_file_identity` と照らし合わせて項目を移す。アプリを閉じている間の移動も再スキャンで追える
+- 同一性は取り込んだあと (`db_fill_file_identities`、`generateThumbnails` の始めに呼ぶ)・監視で現れたとき・再スキャン・アプリで移したときに記録する。Windows は記録しない (パスだけで扱う)
+- 移る先に別の項目がいたら、消さずに `missing` にしてパスを `元のパス#id` に空ける (`park_conflicting`)
 
 ## 注意事項
 

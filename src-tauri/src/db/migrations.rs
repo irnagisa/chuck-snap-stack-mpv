@@ -25,6 +25,8 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     if !column_exists(conn, "videos", "volume_offset")? {
         conn.execute("ALTER TABLE videos ADD COLUMN volume_offset REAL NOT NULL DEFAULT 0", [])?;
     }
+    // v4 → v5: media_file_identity を足しただけ (テーブルは `init_db` の create_tables が作る。
+    // 今ある項目の記録は db_fill_file_identities が埋める)
     Ok(())
 }
 
@@ -317,6 +319,23 @@ mod tests {
         // 2 回目も何もしない
         init_db(&conn).unwrap();
         assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn v4_db_gets_file_identity_table() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO videos (path) VALUES ('/a.mp4');
+             DROP TABLE media_file_identity;
+             PRAGMA user_version = 4;",
+        )
+        .unwrap();
+        init_db(&conn).unwrap();
+        assert!(table_exists(&conn, "media_file_identity").unwrap());
+        assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
+        let videos: i64 = conn.query_row("SELECT COUNT(*) FROM videos", [], |r| r.get(0)).unwrap();
+        assert_eq!(videos, 1);
     }
 
     #[test]
