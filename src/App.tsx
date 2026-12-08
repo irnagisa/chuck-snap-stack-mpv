@@ -7,6 +7,7 @@ import { useLibraryStore } from "./store/useLibraryStore";
 import { useShallow } from "zustand/shallow";
 import { usePlayerStore } from "./store/usePlayerStore";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
+import { useDebouncedSearch } from "./hooks/useDebouncedSearch";
 import { useWatcher } from "./hooks/useWatcher";
 import { useBackgroundChecks } from "./hooks/useBackgroundChecks";
 import { useDragDrop } from "./hooks/useDragDrop";
@@ -81,11 +82,10 @@ function App() {
     dbError: s.dbError,
   })));
 
-  const { initDb, scanAndImport, setSearch, setPage, fetchVideos } =
+  const { initDb, scanAndImport, setPage, fetchVideos } =
     useLibraryStore(useShallow((s) => ({
       initDb: s.initDb,
       scanAndImport: s.scanAndImport,
-      setSearch: s.setSearch,
       setPage: s.setPage,
       fetchVideos: s.fetchVideos,
     })));
@@ -143,11 +143,8 @@ function App() {
   const libraryRef = useRef<LibraryViewHandle>(null);
   const pendingScrollRef = useRef<{ id: number; delay: number } | null>(null);
 
-  // Debounce search
-  useEffect(() => {
-    const timer = setTimeout(() => setSearch(searchInput), 500);
-    return () => clearTimeout(timer);
-  }, [searchInput]);
+  const [searchComposing, setSearchComposing] = useState(false);
+  useDebouncedSearch(searchInput, searchComposing);
 
   useEffect(() => { initDb(); }, []);
 
@@ -372,6 +369,7 @@ function App() {
             useDirAsCategory={useDirAsCategory}
             onMainViewChange={setMainView}
             onSearchChange={setSearchInput}
+            onSearchCompositionChange={setSearchComposing}
             onSearchClear={() => setSearchInput("")}
             onPickDir={handlePickDir}
             onUseDirAsCategoryChange={setUseDirAsCategory}

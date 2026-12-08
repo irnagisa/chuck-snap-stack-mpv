@@ -33,6 +33,8 @@ interface Props {
   useDirAsCategory: boolean;
   onMainViewChange: (view: MainView) => void;
   onSearchChange: (v: string) => void;
+  /** IME で変換している間は true (検索を待たせる) */
+  onSearchCompositionChange?: (composing: boolean) => void;
   onSearchClear: () => void;
   onPickDir: () => void;
   onUseDirAsCategoryChange: (v: boolean) => void;
@@ -49,6 +51,7 @@ export function AppHeader({
   useDirAsCategory,
   onMainViewChange,
   onSearchChange,
+  onSearchCompositionChange,
   onSearchClear,
   onPickDir,
   onUseDirAsCategoryChange,
@@ -127,6 +130,12 @@ export function AppHeader({
         icon={<Search />}
         value={searchInput}
         onChange={(e) => onSearchChange(e.target.value)}
+        onCompositionStart={() => onSearchCompositionChange?.(true)}
+        // WebKit は確定の input より先に compositionend を送るので、ここでも値を渡す
+        onCompositionEnd={(e) => {
+          onSearchChange(e.currentTarget.value);
+          onSearchCompositionChange?.(false);
+        }}
         onClear={onSearchClear}
         placeholder={t("app.searchPlaceholder")}
         title={t("app.searchHint")}
