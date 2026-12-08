@@ -144,15 +144,11 @@ pub async fn download_with_ytdlp(
     let mut child = cmd.spawn()
         .map_err(|e| format!("yt-dlp の起動に失敗しました: {e}"))?;
 
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    if stdout.is_none() || stderr.is_none() {
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         // Stdio::piped() を指定したので通常は発生しないが、念のためプロセスを終了させる
         child.kill().await.ok();
         return Err("yt-dlp の stdout/stderr の取得に失敗しました".to_string());
-    }
-    let stdout = stdout.unwrap();
-    let stderr = stderr.unwrap();
+    };
 
     // Child を状態に保持（cancel_ytdlp_download で kill するため）
     // mutex が毒状態の場合は回復して続行する（回復しないと child が孤立する）
