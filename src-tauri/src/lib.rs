@@ -215,6 +215,8 @@ pub fn run() {
             commands::db_videos_scan::db_assign_category_from_path,
             commands::db_videos_scan::db_mark_dir_missing,
             commands::db_videos_scan::db_rename_watch_dir,
+            commands::db_videos_scan::db_rename_dir_paths,
+            commands::db_videos_scan::db_mark_dir_paths_missing,
             commands::db_videos::db_add_watch_dir,
             commands::db_videos::db_remove_watch_dir,
             commands::db_videos::db_get_watch_dirs,

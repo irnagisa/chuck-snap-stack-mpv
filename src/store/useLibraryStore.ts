@@ -154,6 +154,10 @@ interface LibraryActions {
   confirmDirMissing: (dir: string) => Promise<void>;
   dismissDirRemoved: (dir: string) => void;
   handleWatchDirRenamed: (oldDir: string, newDir: string) => Promise<void>;
+  /** 監視フォルダの中のフォルダの名前が変わった・フォルダが移された */
+  handleDirRenamed: (oldDir: string, newDir: string) => Promise<void>;
+  /** 監視フォルダの中のフォルダが外へ移された・ゴミ箱へ入れられた。中の動画を「見つからない」にする */
+  handleDirRemoved: (dir: string) => Promise<void>;
 }
 
 // Tag 配列の内容が同一かどうかを比較する (fetchVideos での参照正規化用)
@@ -770,6 +774,16 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
     set((state) => ({
       pendingRemovedWatchDirs: state.pendingRemovedWatchDirs.filter((d) => d !== dir),
     }));
+  },
+
+  handleDirRenamed: async (oldDir: string, newDir: string) => {
+    await invoke('db_rename_dir_paths', { oldDir, newDir });
+    await get().fetchVideos();
+  },
+
+  handleDirRemoved: async (dir: string) => {
+    const changed = await invoke<number>('db_mark_dir_paths_missing', { dir });
+    if (changed > 0) await get().fetchVideos();
   },
 
   handleWatchDirRenamed: async (oldDir: string, newDir: string) => {
