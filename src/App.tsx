@@ -51,7 +51,7 @@ function App() {
     videos, totalCount, currentPage, pageSize,
     filterSearch, filterCategoryId, filterTagIds, filterTagMode,
     filterMinRating, filterRatingMode, filterHasAudio, filterMinDuration, filterMaxDuration,
-    filterWatchedStatus, filterNewOnly, filterWatchDir, filterMediaType, filterAv1, filterCollapseGroups, filterSortBy, filterSortOrder,
+    filterWatchedStatus, filterNewOnly, filterWatchDir, filterMediaType, filterAv1, filterCollapseGroups, filterSortBy, filterSortOrder, filterSortSeed,
     isThumbnailGenerating, isDbReady, dbError,
   } = useLibraryStore(useShallow((s) => ({
     videos: s.videos,
@@ -75,6 +75,7 @@ function App() {
     filterCollapseGroups: s.filterCollapseGroups,
     filterSortBy: s.filterSortBy,
     filterSortOrder: s.filterSortOrder,
+    filterSortSeed: s.filterSortSeed,
     isThumbnailGenerating: s.isThumbnailGenerating,
     isDbReady: s.isDbReady,
     dbError: s.dbError,
@@ -169,7 +170,7 @@ function App() {
       filterSearch, filterCategoryId, filterTagIds, filterTagMode,
       filterMinRating, filterRatingMode, filterHasAudio, filterMinDuration, filterMaxDuration,
       filterWatchedStatus, filterNewOnly, filterWatchDir, filterMediaType, filterAv1, filterCollapseGroups,
-      filterSortBy, filterSortOrder,
+      filterSortBy, filterSortOrder, filterSortSeed,
     } = useLibraryStore.getState();
     invoke<number | null>('db_find_video_page', {
       videoId: targetId,
@@ -178,7 +179,7 @@ function App() {
         filterMinRating, filterRatingMode, filterHasAudio, filterMinDuration,
         filterMaxDuration: filterMaxDuration > 0 ? filterMaxDuration : null,
         filterWatchedStatus, filterNewOnly, filterWatchDir, filterMediaType, filterAv1, filterCollapseGroups,
-        filterSortBy, filterSortOrder,
+        filterSortBy, filterSortOrder, filterSortSeed,
         currentPage: 1, pageSize,
       },
     }).then((page) => {
@@ -289,13 +290,13 @@ function App() {
         filterSearch, filterCategoryId, filterTagIds.join(","), filterTagMode,
         filterMinRating, filterRatingMode, filterHasAudio, filterMinDuration, filterMaxDuration,
         filterWatchedStatus, filterNewOnly, filterWatchDir, filterMediaType, filterAv1, filterCollapseGroups,
-        filterSortBy, filterSortOrder, currentPage,
+        filterSortBy, filterSortOrder, filterSortSeed, currentPage,
       ].join("|"),
     [
       filterSearch, filterCategoryId, filterTagIds, filterTagMode,
       filterMinRating, filterRatingMode, filterHasAudio, filterMinDuration, filterMaxDuration,
       filterWatchedStatus, filterNewOnly, filterWatchDir, filterMediaType, filterAv1, filterCollapseGroups,
-      filterSortBy, filterSortOrder, currentPage,
+      filterSortBy, filterSortOrder, filterSortSeed, currentPage,
     ]
   );
 

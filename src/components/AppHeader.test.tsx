@@ -99,7 +99,7 @@ describe('AppHeader', () => {
   it('search input calls onSearchChange on change', () => {
     const onSearchChange = vi.fn();
     render(<AppHeader {...defaultProps({ onSearchChange })} />);
-    const input = screen.getByPlaceholderText('ファイルを検索...');
+    const input = screen.getByPlaceholderText('名前・タグ・カテゴリで検索...');
     fireEvent.change(input, { target: { value: 'cat' } });
     expect(onSearchChange).toHaveBeenCalledWith('cat');
   });

@@ -129,6 +129,7 @@ export function AppHeader({
         onChange={(e) => onSearchChange(e.target.value)}
         onClear={onSearchClear}
         placeholder={t("app.searchPlaceholder")}
+        title={t("app.searchHint")}
         disabled={!isDbReady}
       />
 
