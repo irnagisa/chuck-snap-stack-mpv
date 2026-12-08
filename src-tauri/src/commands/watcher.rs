@@ -3,15 +3,13 @@ use tauri::Emitter;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use super::utils::normalize_path_str;
+use super::utils::{media_type_for_file, normalize_path_str};
 
 pub type SharedWatcherState = Arc<Mutex<HashMap<String, RecommendedWatcher>>>;
 
 pub fn new_watcher_state() -> SharedWatcherState {
     Arc::new(Mutex::new(HashMap::new()))
 }
-
-const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "webm", "avi", "mov", "m4v", "flv", "wmv", "mpg", "mpeg", "media"];
 
 /// notify (OS 通知) から得るパスは macOS では NFD 分解形の可能性があるため、
 /// DB との突合前に NFC へ正規化する (normalize_path_str のドキュメント参照)。
@@ -80,12 +78,8 @@ pub async fn start_watching(
     let watched_dir = canonical;
     std::thread::spawn(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let is_video = |p: &std::path::Path| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .map(|ext| VIDEO_EXTENSIONS.contains(&ext.to_lowercase().as_str()))
-                .unwrap_or(false)
-        };
+        // 動画だけでなく音声・画像も取り込む (フォルダのスキャンと同じ拡張子)
+        let is_media = |p: &std::path::Path| media_type_for_file(p).is_some();
         let mut dir_removed_emitted = false;
         for result in rx {
             let Ok(event) = result else { continue };
@@ -93,7 +87,7 @@ pub async fn start_watching(
             let title_of = event_title;
             match event.kind {
                 EventKind::Create(_) => {
-                    for p in event.paths.iter().filter(|p| is_video(p)) {
+                    for p in event.paths.iter().filter(|p| is_media(p)) {
                         let payload = FileEventPayload {
                             path: norm(p),
                             title: title_of(p),
@@ -108,7 +102,7 @@ pub async fn start_watching(
                         dir_removed_emitted = true;
                         let _ = handle.emit("watch-dir-removed", watched_dir.clone());
                     } else {
-                        for p in event.paths.iter().filter(|p| is_video(p)) {
+                        for p in event.paths.iter().filter(|p| is_media(p)) {
                             let _ = handle.emit("video-file-removed", norm(p));
                         }
                     }
@@ -127,14 +121,14 @@ pub async fn start_watching(
                                         new_dir: norm(new),
                                     };
                                     let _ = handle.emit("watch-dir-renamed", payload);
-                                } else if is_video(new) {
+                                } else if is_media(new) {
                                     let payload = RenameEventPayload {
                                         old_path: norm(old),
                                         new_path: norm(new),
                                         title: title_of(new),
                                     };
                                     let _ = handle.emit("video-file-renamed", payload);
-                                } else if is_video(old) {
+                                } else if is_media(old) {
                                     // 動画以外の拡張子にリネームされた場合は削除扱い
                                     let _ = handle.emit("video-file-removed", norm(old));
                                 }
@@ -142,13 +136,13 @@ pub async fn start_watching(
                         }
                         RenameMode::From => {
                             // 旧パスのみ判明 (ディレクトリ外へ移動など): 削除扱い
-                            for p in event.paths.iter().filter(|p| is_video(p)) {
+                            for p in event.paths.iter().filter(|p| is_media(p)) {
                                 let _ = handle.emit("video-file-removed", norm(p));
                             }
                         }
                         RenameMode::To => {
                             // 新パスのみ判明 (ディレクトリ内へ移動など): 追加扱い
-                            for p in event.paths.iter().filter(|p| is_video(p)) {
+                            for p in event.paths.iter().filter(|p| is_media(p)) {
                                 let payload = FileEventPayload {
                                     path: norm(p),
                                     title: title_of(p),

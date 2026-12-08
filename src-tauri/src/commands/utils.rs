@@ -1,10 +1,31 @@
 use std::path::{Component, Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
-const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "webm", "avi", "mov", "m4v", "flv", "wmv", "mpg", "mpeg", "media"];
-const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "aac", "wav", "ogg", "opus", "m4a", "wma"];
-const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp", "tiff", "heic", "avif"];
+/// ライブラリに取り込むメディアの拡張子 (小文字)。スキャン・監視・パスの検証はすべてここを見る
+pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "webm", "avi", "mov", "m4v", "flv", "wmv", "mpg", "mpeg", "media"];
+pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "aac", "wav", "ogg", "opus", "m4a", "wma"];
+pub const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp", "tiff", "heic", "avif"];
 const TEXT_EXTENSIONS: &[&str] = &["json", "txt", "csv", "tsv", "md", "xml", "yaml", "yml", "toml", "nfo", "srt", "vtt"];
+
+/// 拡張子 (大文字小文字は問わない) から `videos.media_type` を決める。対応していない拡張子は None
+pub fn media_type_for_ext(ext: &str) -> Option<&'static str> {
+    let ext = ext.to_lowercase();
+    let ext = ext.as_str();
+    if VIDEO_EXTENSIONS.contains(&ext) {
+        Some("video")
+    } else if AUDIO_EXTENSIONS.contains(&ext) {
+        Some("audio")
+    } else if IMAGE_EXTENSIONS.contains(&ext) {
+        Some("image")
+    } else {
+        None
+    }
+}
+
+/// パスの拡張子から `videos.media_type` を決める。拡張子が無い・対応していないときは None
+pub fn media_type_for_file(path: &Path) -> Option<&'static str> {
+    path.extension().and_then(|e| e.to_str()).and_then(media_type_for_ext)
+}
 
 /// パス文字列を Unicode 正規化形式 NFC に統一する。
 ///
@@ -252,6 +273,26 @@ pub fn validate_download_url(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- media_type_for_ext / media_type_for_file ---
+
+    #[test]
+    fn media_type_for_ext_covers_video_audio_image() {
+        assert_eq!(media_type_for_ext("mp4"), Some("video"));
+        assert_eq!(media_type_for_ext("MKV"), Some("video"));
+        assert_eq!(media_type_for_ext("flac"), Some("audio"));
+        assert_eq!(media_type_for_ext("JPG"), Some("image"));
+        assert_eq!(media_type_for_ext("txt"), None);
+    }
+
+    #[test]
+    fn media_type_for_file_uses_extension() {
+        assert_eq!(media_type_for_file(Path::new("/a/b/song.m4a")), Some("audio"));
+        assert_eq!(media_type_for_file(Path::new("/a/b/pic.HEIC")), Some("image"));
+        assert_eq!(media_type_for_file(Path::new("/a/b/clip.webm")), Some("video"));
+        assert_eq!(media_type_for_file(Path::new("/a/b/partial.mp4.part")), None);
+        assert_eq!(media_type_for_file(Path::new("/a/b/noext")), None);
+    }
 
     // --- normalize_path_str ---
 

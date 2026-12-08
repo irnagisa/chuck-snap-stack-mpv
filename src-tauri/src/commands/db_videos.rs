@@ -431,15 +431,7 @@ fn video_source(where_clause: &str, collapse: bool) -> String {
 }
 
 pub(crate) fn media_type_for_path(path: &str) -> &'static str {
-    let ext = path.rsplit('.').next().unwrap_or("").to_lowercase();
-    let ext = ext.as_str();
-    if ["mp3", "flac", "aac", "wav", "ogg", "opus", "m4a", "wma"].contains(&ext) {
-        "audio"
-    } else if ["jpg", "jpeg", "png", "gif", "webp", "bmp", "tiff", "heic", "avif"].contains(&ext) {
-        "image"
-    } else {
-        "video"
-    }
+    super::utils::media_type_for_file(std::path::Path::new(path)).unwrap_or("video")
 }
 
 
