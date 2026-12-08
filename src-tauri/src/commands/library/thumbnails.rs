@@ -1,10 +1,9 @@
 //! 画像を作る: サムネイル・音声の波形・指定した位置のフレーム (ffmpeg、WebP で書き出す)
 
 use serde::Serialize;
-use walkdir::WalkDir;
 use std::path::{Path, PathBuf};
 use crate::commands::settings::SharedAppSettings;
-use crate::commands::utils::{AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, validate_image_output_path, validate_media_path, validate_path, validate_video_path};
+use crate::commands::utils::{AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, validate_image_output_path, validate_media_path, validate_video_path};
 use crate::commands::webp_thumb::{ffmpeg_to_webp, write_webp};
 
 #[derive(Serialize)]
@@ -247,48 +246,4 @@ pub async fn capture_frame_at(
     } else {
         Err("フレームキャプチャに失敗しました".to_string())
     }
-}
-
-/// サムネイルキャッシュディレクトリ内の .jpg ファイルをすべて削除する。
-/// WebP 移行時の一括クリーンアップ用。
-/// アプリのキャッシュディレクトリ内であることを canonicalize で検証してから実行する。
-#[tauri::command]
-pub async fn cleanup_jpg_thumbnails(
-    app: tauri::AppHandle,
-    thumbs_dir: String,
-) -> Result<u32, String> {
-    use tauri::Manager;
-    validate_path(&thumbs_dir)?;
-
-    let base = std::path::Path::new(&thumbs_dir);
-    if !base.exists() {
-        return Ok(0);
-    }
-
-    // アプリのキャッシュディレクトリ内に収まっていることを確認
-    let app_cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
-    let canon_cache = app_cache.canonicalize().unwrap_or(app_cache);
-    let canon_base = base
-        .canonicalize()
-        .map_err(|_| "サムネイルディレクトリが存在しません".to_string())?;
-    if !canon_base.starts_with(&canon_cache) {
-        return Err(
-            "アプリのキャッシュディレクトリ外のパスは指定できません".to_string(),
-        );
-    }
-
-    let mut count = 0u32;
-    for entry in WalkDir::new(base).into_iter().filter_map(|e| e.ok()) {
-        let path = entry.path();
-        if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("jpg"))
-            .unwrap_or(false)
-        {
-            let _ = tokio::fs::remove_file(path).await;
-            count += 1;
-        }
-    }
-    Ok(count)
 }

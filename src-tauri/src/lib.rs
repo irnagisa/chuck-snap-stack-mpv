@@ -229,7 +229,6 @@ pub fn run() {
             commands::db_videos::home::db_get_recent_videos,
             commands::db_videos::home::db_get_last_viewed_video,
             commands::db_videos::edit::db_update_last_viewed,
-            commands::library::thumbnails::cleanup_jpg_thumbnails,
             commands::library::migrate::migrate_root_files_to_inbox,
             // phash
             commands::phash::db_get_videos_without_phash,
