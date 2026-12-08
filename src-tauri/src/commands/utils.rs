@@ -27,6 +27,11 @@ pub fn media_type_for_file(path: &Path) -> Option<&'static str> {
     path.extension().and_then(|e| e.to_str()).and_then(media_type_for_ext)
 }
 
+/// パス文字列から `videos.media_type` を決める。対応していない拡張子は `video` とみなす (DB に入れるとき用)
+pub(crate) fn media_type_for_path(path: &str) -> &'static str {
+    media_type_for_file(Path::new(path)).unwrap_or("video")
+}
+
 /// パス文字列を Unicode 正規化形式 NFC に統一する。
 ///
 /// macOS (APFS/HFS+) はファイル名に含まれる合成可能な文字 (濁点付き仮名など) を

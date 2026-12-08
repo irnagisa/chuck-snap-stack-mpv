@@ -1,18 +1,58 @@
 // スキャン・インポート・バッチウォッチャー更新コマンド
 
 use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 use tauri_plugin_notification::NotificationExt;
 
 use crate::commands::db_tags::build_category_hierarchy;
 use crate::commands::file_identity::{park_conflicting, record_identities_for_paths, relink_by_identity};
-use crate::commands::db_videos::{
-    delete_videos, escape_like_dir, media_type_for_path,
-    ScanImportResult, RescanResult, VideoIdPath, WatcherCreate, WatcherRename,
-};
+use crate::commands::db_videos::delete_videos;
+use crate::commands::utils::media_type_for_path;
+use crate::db::sql::escape_like_dir;
 use crate::commands::library::scan_dir_core;
 use crate::commands::utils::normalize_path_str;
 use crate::db::DbState;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanImportResult {
+    pub new_count: i64,
+    pub scanned_count: i64,
+    pub errors: Vec<String>,
+    pub truncated: bool,
+    pub skipped_count: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RescanResult {
+    pub new_count: i64,
+    pub scanned_count: i64,
+    pub errors: Vec<String>,
+    pub truncated: bool,
+    pub skipped_count: u32,
+}
+
+#[derive(Deserialize)]
+pub struct WatcherCreate {
+    pub path: String,
+    pub title: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatcherRename {
+    pub old_path: String,
+    pub new_path: String,
+    pub title: String,
+}
+
+#[derive(Serialize)]
+pub struct VideoIdPath {
+    pub id: i64,
+    pub path: String,
+}
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 

@@ -3,6 +3,7 @@ use serde_json::Value;
 use tauri::State;
 
 use crate::db::DbState;
+use super::utils::validate_text_path;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -281,4 +282,27 @@ fn chrono_or_fallback() -> String {
             format!("2024-01-01T{h:02}:{m:02}:{s:02}Z (unix={secs})")
         })
         .unwrap_or_else(|_| "unknown".to_string())
+}
+
+// ── 書き出したファイルの保存・読み込み (書き出し画面から) ─────────────────────────
+
+/// テキストファイルを保存する。
+#[tauri::command]
+pub async fn save_text_file(path: String, content: String) -> Result<(), String> {
+    validate_text_path(&path)?;
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(|e| e.to_string())?;
+    }
+    tokio::fs::write(&path, content.as_bytes())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// テキストファイルを読み込む。
+#[tauri::command]
+pub async fn read_text_file(path: String) -> Result<String, String> {
+    validate_text_path(&path)?;
+    tokio::fs::read_to_string(&path)
+        .await
+        .map_err(|e| e.to_string())
 }

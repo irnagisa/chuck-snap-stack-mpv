@@ -64,10 +64,10 @@ chuck-snap-stack/
 ├── src-tauri/                  # Rust/Tauri バックエンド
 │   ├── src/
 │   │   ├── commands/           # Tauri コマンド (150 個)
-│   │   │   ├── library.rs      # メディアファイル操作・メタデータ抽出
+│   │   │   ├── library/        # ライブラリのファイルそのもの (scan / thumbnails: 画像を作る / probe: 情報を読む / files: 削除・移動 / subtitles / migrate)
 │   │   │   ├── mpv.rs          # mpv プロセス管理・IPC
-│   │   │   ├── db_videos.rs    # メディア DB CRUD・新着
-│   │   │   ├── db_videos_scan.rs # ディレクトリスキャン・インポート
+│   │   │   ├── db_videos/      # 動画 1 件ずつの DB 操作。mod.rs は `Video` と読み方だけ。使う場面ごとに filter / list / home / edit / add_remove / relocate / inherit / file_sizes / watch_dirs / thumbnails
+│   │   │   ├── db_videos_scan.rs # ディレクトリスキャン・インポート・監視の反映 (その結果の型もここ)
 │   │   │   ├── db_tags.rs      # タグ・カテゴリ DB
 │   │   │   ├── db_playlists.rs # プレイリスト DB
 │   │   │   ├── db_groups.rs    # グループ (シリーズ・別パターン) とファイル名からのまとめる候補
@@ -100,6 +100,7 @@ chuck-snap-stack/
 │   │   ├── db/                 # SQLite スキーマ・クエリ
 │   │   │   ├── mod.rs
 │   │   │   ├── schema.rs       # 今の版のテーブル・インデックス (user_version で版を持つ)
+│   │   │   ├── sql.rs          # SQL を組み立てる共通の部品 (LIKE のエスケープ `escape_like` / `escape_like_dir`)
 │   │   │   └── migrations.rs   # 古い版の DB を今のスキーマに書き換える
 │   │   ├── ai/                 # AI タグ推論エンジン
 │   │   │   ├── mod.rs
@@ -448,8 +449,9 @@ unlisten();
 - pHash (知覚的ハッシュ) で重複メディアを検出。`db_compute_video_phash` (`media_phash` に保存) → `db_find_similar_videos` の流れ
 - 計算し直せる解析結果のキャッシュを新しく持つときは、`videos` に列を足さず別テーブル (`media_probe` / `media_phash` のように video_id を主キー・ON DELETE CASCADE) にする
 - スキーマは `db/schema.rs` の `TABLES` / `INDEXES` が今の版のすべて。版は `PRAGMA user_version` (`SCHEMA_VERSION`) で持ち、変えるときは版を上げて `db/migrations.rs` の `migrate` に前の版からの書き換えを足す
-- 動画を消すときは `db_videos::delete_videos` (タグ付け・プレイリスト・キャッシュは CASCADE で消える。手で消さない)。複数の文を書くときは `conn.unchecked_transaction()` でトランザクションにする (`BEGIN` を手で書かない)
+- 動画を消すときは `db_videos::delete_videos` (`db_videos/add_remove.rs`) (タグ付け・プレイリスト・キャッシュは CASCADE で消える。手で消さない)。複数の文を書くときは `conn.unchecked_transaction()` でトランザクションにする (`BEGIN` を手で書かない)
 - `Video` を読むときは `db_videos::VIDEO_COLUMNS` / `query_videos` を使う
+- ファイルを分けるときは行数でなく責任で分ける。型はそれを返す・受け取る処理と同じファイルに置き、`mod.rs` に共通の置き場を作らない。子のファイルは `use super::*` でなく使う名前を挙げて import する
 - 新着は `videos.status = 'inbox'`。ライブラリのカードに NEW の印、絞り込みの「新着」、ホームの件数で見せる。詳細を開いた (`db_update_last_viewed`)・再生した (`db_increment_watch_count`) ときに外れる。フォルダを登録したときの一括取り込み (`db_scan_and_import`) は新着にせず、再スキャン・監視・ダウンロード・ドラッグ＆ドロップで入ったものを新着にする
 - 整理画面の高ビットレートは、AV1 にしたときに減る割合の見積もり (`media_probe::estimate_av1_saving`、解像度・fps・コーデック・ビットレートからの目安) の大きい順に並べる。もとから AV1 の動画と、再エンコードしても縮まず破棄した動画 (`media_transcode_discarded`) は出さない
 - 音量をならす (設定 `normalize_loudness`、既定 on。目標は `loudness_target` の LUFS、既定 -18): `media_loudness` の測った音量と目標の差 (±の上限あり) に `videos.volume_offset` を足した量を、`play` (`videoId` を渡す) で mpv の `af` (`@loudness:lavfi=[volume=…]`、上げるときは `alimiter` も) にかける。loadfile の前に付け替える。補正や設定を変えたら再生中の動画にすぐ反映する。測っていない動画は再生を始めたときに裏で測り、`loudness://measured` を送る。補正は詳細画面と再生バーの `VolumeAdjust` で付ける
