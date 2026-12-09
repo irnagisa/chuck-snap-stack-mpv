@@ -6,7 +6,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::utils::{media_type_for_file, normalize_path_str};
+use super::utils::{is_hidden_below, is_hidden_name, media_type_for_file, normalize_path_str};
 
 pub type SharedWatcherState = Arc<Mutex<HashMap<String, RecommendedWatcher>>>;
 
@@ -147,6 +147,8 @@ fn is_media(p: &Path) -> bool {
 /// - Linux (inotify): `From` と `To` に続いて、組になった `Both` も届く
 ///
 /// 片側を組にできなければ、監視フォルダの外との移動 (ゴミ箱へ入れたときも含む) として扱う。
+/// 隠しフォルダ (`.Trashes` など) の中は監視フォルダの外と同じに扱う。監視フォルダがドライブのいちばん上だと、
+/// ゴミ箱へ入れたファイルはドライブの `.Trashes` へ移るだけなので、名前の変更として組になってしまうため
 /// フォルダの名前を変えても中のファイルのイベントは届かないので、フォルダごと付け替える
 struct WatchState {
     watched_dir: String,
@@ -180,13 +182,20 @@ impl WatchState {
         normalize_event_path(p) == self.watched_dir
     }
 
+    /// 隠しフォルダの中・隠しファイル。監視フォルダの外と同じに扱う
+    fn is_hidden(&self, p: &Path) -> bool {
+        is_hidden_below(Path::new(&self.watched_dir), Path::new(&normalize_event_path(p)))
+    }
+
     fn on_event(&mut self, event: notify::Event, now: Instant, emit: &EmitFn) {
         use notify::event::{ModifyKind, RenameMode};
         match event.kind {
             EventKind::Create(_) => {
                 // FSEvents は前に起きたことの印もまとめて付けてくるので、名前を変えて今は無いパスにも
                 // 作成が届く。今あるファイルだけを待つ
-                for p in event.paths.iter().filter(|p| is_media(p) && p.is_file()) {
+                let arrived: Vec<&PathBuf> =
+                    event.paths.iter().filter(|p| is_media(p) && !self.is_hidden(p) && p.is_file()).collect();
+                for p in arrived {
                     self.pending.add(p.clone(), now);
                 }
             }
@@ -199,7 +208,8 @@ impl WatchState {
                         emit("watch-dir-removed", serde_json::json!(self.watched_dir));
                     }
                 } else {
-                    for p in &event.paths {
+                    let removed: Vec<&PathBuf> = event.paths.iter().filter(|p| !self.is_hidden(p)).collect();
+                    for p in removed {
                         if is_media(p) {
                             self.emit_removed_if_gone(p, emit);
                         } else if matches!(event.kind, EventKind::Remove(notify::event::RemoveKind::Folder)) {
@@ -275,6 +285,14 @@ impl WatchState {
 
     /// 変更前と変更後が分かった名前の変更・移動
     fn on_pair(&mut self, old: &Path, new: &Path, now: Instant, emit: &EmitFn) {
+        match (self.is_hidden(old), self.is_hidden(new)) {
+            (true, true) => return,
+            // 隠しフォルダへ移した (ゴミ箱へ入れた): 外へ移したのと同じ
+            (false, true) => return self.on_moved_out(old, emit),
+            // 隠しフォルダから出てきた (ゴミ箱から戻した): 外から入ってきたのと同じ
+            (true, false) => return self.on_arrived(new, now),
+            (false, false) => {}
+        }
         if new.is_dir() {
             self.pending.rename_prefix(old, new);
             let payload =
@@ -334,10 +352,24 @@ impl WatchState {
         }
     }
 
+    /// 監視フォルダの外へ移したもの (変更後の側が隠しフォルダの中だった・組にならなかった)
+    fn on_moved_out(&mut self, p: &Path, emit: &EmitFn) {
+        // フォルダかどうかはもう調べられないので、メディアでなければフォルダとして扱う (中に何も無ければ何も変わらない)
+        if is_media(p) {
+            self.emit_removed_if_gone(p, emit);
+        } else {
+            self.emit_dir_removed_if_gone(p, emit);
+        }
+    }
+
     /// 監視フォルダの外から入ってきたもの。フォルダなら中のメディアをすべて取り込む
     fn on_arrived(&mut self, p: &Path, now: Instant) {
+        if self.is_hidden(p) {
+            return;
+        }
         if p.is_dir() {
-            for entry in walkdir::WalkDir::new(p).into_iter().filter_map(Result::ok) {
+            let walk = walkdir::WalkDir::new(p).into_iter();
+            for entry in walk.filter_entry(|e| e.depth() == 0 || !is_hidden_name(e.file_name())).filter_map(Result::ok) {
                 if entry.file_type().is_file() && is_media(entry.path()) {
                     self.pending.add(entry.into_path(), now);
                 }
@@ -375,12 +407,10 @@ impl WatchState {
             .into_iter()
             .partition(|(_, at)| now.duration_since(*at) > PAIR_WINDOW);
         self.rename_sources = kept;
-        // フォルダかどうかはもう調べられないので、メディアでなければフォルダとして扱う (中に何も無ければ何も変わらない)
         for (p, _) in expired {
-            if is_media(&p) {
-                self.emit_removed_if_gone(&p, emit);
-            } else {
-                self.emit_dir_removed_if_gone(&p, emit);
+            // 隠しフォルダの中から外へ移したもの: もともと取り込んでいない
+            if !self.is_hidden(&p) {
+                self.on_moved_out(&p, emit);
             }
         }
         self.recent_pairs.retain(|(_, _, at)| now.duration_since(*at) <= PAIR_WINDOW);
@@ -709,6 +739,74 @@ mod tests {
         assert!(h.names().is_empty());
         h.tick(4000);
         assert_eq!(h.names(), ["video-file-created"]);
+    }
+
+    #[test]
+    fn moved_into_drive_trash_is_removed_not_renamed() {
+        // 監視フォルダがドライブのいちばん上だと、ゴミ箱へ入れたファイルは中の `.Trashes` へ移るだけ
+        let mut h = Harness::new("drive_trash");
+        h.write("a.mp4");
+        h.write(".Trashes/501/keep");
+        h.mv("a.mp4", ".Trashes/501/a.mp4");
+        h.event(0, ANY, &["a.mp4"]);
+        h.event(0, ANY, &[".Trashes/501/a.mp4"]);
+        h.tick(500);
+        h.tick(5000);
+        assert_eq!(h.names(), ["video-file-removed"]);
+        assert_eq!(h.payload("video-file-removed"), h.norm("a.mp4"));
+    }
+
+    #[test]
+    fn linux_move_into_hidden_dir_is_removed() {
+        let mut h = Harness::new("hidden_linux");
+        h.write("a.mp4");
+        h.write(".hidden/keep");
+        h.mv("a.mp4", ".hidden/a.mp4");
+        h.event(0, FROM, &["a.mp4"]);
+        h.event(0, TO, &[".hidden/a.mp4"]);
+        h.event(0, BOTH, &["a.mp4", ".hidden/a.mp4"]);
+        h.tick(5000);
+        assert_eq!(h.names(), ["video-file-removed"]);
+    }
+
+    #[test]
+    fn put_back_from_drive_trash_is_created() {
+        let mut h = Harness::new("put_back");
+        h.write(".Trashes/501/a.mp4");
+        h.mv(".Trashes/501/a.mp4", "a.mp4");
+        h.event(0, ANY, &[".Trashes/501/a.mp4"]);
+        h.event(0, ANY, &["a.mp4"]);
+        h.tick(500);
+        h.tick(4000);
+        assert_eq!(h.names(), ["video-file-created"]);
+        assert_eq!(h.payload("video-file-created")["path"], h.norm("a.mp4"));
+    }
+
+    #[test]
+    fn files_in_hidden_dirs_and_hidden_files_are_ignored() {
+        let mut h = Harness::new("hidden_files");
+        h.write(".Trashes/501/a.mp4");
+        h.write("._b.mp4");
+        h.event(0, CREATE, &[".Trashes/501/a.mp4", "._b.mp4"]);
+        h.tick(500);
+        h.tick(4000);
+        std::fs::remove_file(h.path(".Trashes/501/a.mp4")).unwrap();
+        h.event(4500, EventKind::Remove(notify::event::RemoveKind::File), &[".Trashes/501/a.mp4"]);
+        h.tick(9000);
+        assert!(h.names().is_empty(), "{:?}", h.names());
+    }
+
+    #[test]
+    fn folder_moved_in_skips_hidden_entries() {
+        let mut h = Harness::new("hidden_in_dir");
+        h.write("out/x.mp4");
+        h.write("out/._x.mp4");
+        h.write("out/.cache/y.mp4");
+        h.event(0, ANY, &["out"]);
+        h.tick(500);
+        h.tick(4000);
+        assert_eq!(h.names(), ["video-file-created"]);
+        assert_eq!(h.payload("video-file-created")["path"], h.norm("out/x.mp4"));
     }
 
     #[test]
