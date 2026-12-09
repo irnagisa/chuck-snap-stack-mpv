@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import i18n from "i18next";
 import { useShallow } from "zustand/shallow";
 import { AnimatePresence, motion } from "motion/react";
-import { ChevronRight, Pause, Play, X } from "lucide-react";
+import { ChevronRight, Copy, Pause, Play, RotateCw, X } from "lucide-react";
 import { useLibraryStore } from "../../store/useLibraryStore";
 import { finishedCount, transcodeResultLabel, useTranscodeStore } from "../../store/useTranscodeStore";
 import { downloadJobLabel, useDownloadStore, type DownloadJob } from "../../store/useDownloadStore";
+import { toast } from "../../store/useToastStore";
 import { Button, motionPresets } from "../ui";
 import styles from "./Activity.module.css";
 
@@ -186,10 +188,19 @@ export function TranscodeActivity() {
 
 // ---- ダウンロード ----
 
+async function copyUrl(url: string) {
+  try {
+    await navigator.clipboard.writeText(url);
+    toast.success(i18n.t("downloadQueue.urlCopied"), 2000);
+  } catch {
+    toast.error(i18n.t("downloadQueue.copyFailed"));
+  }
+}
+
 function DownloadItem({ job }: { job: DownloadJob }) {
   const { t } = useTranslation();
-  const { cancelActive, dismissJob } = useDownloadStore(
-    useShallow((s) => ({ cancelActive: s.cancelActive, dismissJob: s.dismissJob }))
+  const { cancelActive, dismissJob, retryJob } = useDownloadStore(
+    useShallow((s) => ({ cancelActive: s.cancelActive, dismissJob: s.dismissJob, retryJob: s.retryJob }))
   );
   const label = downloadJobLabel(job);
   const finished = job.phase === "done" || job.phase === "error" || job.phase === "cancelled";
@@ -201,7 +212,7 @@ function DownloadItem({ job }: { job: DownloadJob }) {
         <span className={styles.icon} aria-hidden>
           {job.phase === "done" ? "✓" : job.phase === "error" ? "✕" : job.phase === "queued" ? "…" : "↓"}
         </span>
-        <span className={styles.name} title={label}>{label}</span>
+        <span className={styles.name} title={label === job.url ? label : `${label}\n${job.url}`}>{label}</span>
         {job.phase === "downloading" && (
           <Button size="xs" variant="danger-soft" onClick={cancelActive}>
             {t("downloadQueue.cancel")}
@@ -227,7 +238,23 @@ function DownloadItem({ job }: { job: DownloadJob }) {
       )}
       {job.phase === "queued" && <span className={styles.meta}>{t("downloadQueue.queued")}</span>}
       {job.phase === "cancelled" && <span className={styles.meta}>{t("downloadQueue.cancelled")}</span>}
-      {job.phase === "error" && <span className={styles.error}>{job.errorMsg}</span>}
+      {job.phase === "error" && (
+        <>
+          <span className={styles.error}>{job.errorMsg}</span>
+          {/* 表示名がタイトル・ファイル名のときは URL が見えないので、失敗したものは URL も出す */}
+          {label !== job.url && <span className={styles.url} title={job.url}>{job.url}</span>}
+          <div className={styles.actions}>
+            <Button size="xs" variant="secondary" onClick={() => copyUrl(job.url)}>
+              <Copy aria-hidden />
+              {t("downloadQueue.copyUrl")}
+            </Button>
+            <Button size="xs" variant="primary" onClick={() => retryJob(job.id)}>
+              <RotateCw aria-hidden />
+              {t("downloadQueue.retry")}
+            </Button>
+          </div>
+        </>
+      )}
     </div>
   );
 }

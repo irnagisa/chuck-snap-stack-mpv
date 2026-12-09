@@ -32,6 +32,20 @@ pub(crate) fn media_type_for_path(path: &str) -> &'static str {
     media_type_for_file(Path::new(path)).unwrap_or("video")
 }
 
+/// 名前が `.` で始まる (隠しファイル・隠しフォルダ)。外付けドライブのゴミ箱 `.Trashes`・`.Spotlight-V100`・
+/// exFAT などで付く AppleDouble (`._名前`)・変換の退避フォルダ `.ChuckSnapStackTrash` など
+pub(crate) fn is_hidden_name(name: &std::ffi::OsStr) -> bool {
+    name.to_string_lossy().starts_with('.')
+}
+
+/// `root` の下で、途中のフォルダかそれ自身が隠しのもの。監視・スキャンでは取り込まない
+/// (監視フォルダがドライブのいちばん上だと、ゴミ箱へ入れたファイルもその中に移ってくるため)。
+/// `root` の下に無ければ false (`root` 自身のパスに隠しフォルダが含まれていても構わない)
+pub(crate) fn is_hidden_below(root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root)
+        .is_ok_and(|rel| rel.components().any(|c| matches!(c, Component::Normal(n) if is_hidden_name(n))))
+}
+
 /// パス文字列を Unicode 正規化形式 NFC に統一する。
 ///
 /// macOS (APFS/HFS+) はファイル名に含まれる合成可能な文字 (濁点付き仮名など) を

@@ -23,6 +23,8 @@ interface DownloadStore {
   addJob: (params: Pick<DownloadJob, 'url' | 'saveDir' | 'filename' | 'useYtdlp'>) => void;
   cancelActive: () => void;
   dismissJob: (id: string) => void;
+  /** 失敗したジョブを同じ URL・保存先で待ち行列の最後に入れ直す */
+  retryJob: (id: string) => void;
   /** 終わった (完了・失敗) ジョブを一覧から消す */
   clearFinished: () => void;
 }
@@ -175,6 +177,24 @@ export const useDownloadStore = create<DownloadStore>(() => ({
     useDownloadStore.setState((s) => ({
       jobs: s.jobs.filter((j) => j.id !== id),
     }));
+  },
+
+  retryJob: (id) => {
+    const job = useDownloadStore.getState().jobs.find((j) => j.id === id);
+    if (!job || job.phase !== 'error') return;
+    useDownloadStore.setState((s) => ({
+      jobs: [
+        ...s.jobs.filter((j) => j.id !== id),
+        {
+          ...job,
+          phase: 'queued',
+          progress: { downloaded: 0, total: 0, percent: 0 },
+          errorMsg: '',
+          title: '',
+        },
+      ],
+    }));
+    processNext();
   },
 
   clearFinished: () => {

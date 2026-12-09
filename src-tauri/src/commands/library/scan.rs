@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 use walkdir::WalkDir;
-use crate::commands::utils::{media_type_for_ext, normalize_path_str, validate_path};
+use crate::commands::utils::{is_hidden_name, media_type_for_ext, normalize_path_str, validate_path};
 
 #[derive(Serialize)]
 pub struct ScannedFile {
@@ -34,6 +34,9 @@ pub fn scan_dir_core(path: &str) -> ScanResult {
     for entry in WalkDir::new(path)
         .follow_links(false) // シンボリックリンクは追跡しない (ライブラリ外への逸脱防止)
         .max_depth(MAX_DEPTH)
+        .into_iter()
+        // 隠しフォルダ (外付けドライブのゴミ箱 `.Trashes` など) と隠しファイルは取り込まない
+        .filter_entry(|e| e.depth() == 0 || !is_hidden_name(e.file_name()))
     {
         if files.len() >= MAX_FILES {
             truncated = true;
@@ -165,6 +168,31 @@ mod scan_dir_core_tests {
         assert_eq!(result.files.len(), 1);
         assert_eq!(result.files[0].title, "video");
         assert_eq!(result.files[0].media_type, "video");
+    }
+
+    #[test]
+    fn scan_dir_core_skips_hidden_dirs_and_files() {
+        let dir = TempDir::new("hidden");
+        fs::create_dir_all(dir.0.join(".Trashes/501")).unwrap();
+        fs::write(dir.0.join(".Trashes/501/trashed.mp4"), b"dummy").unwrap();
+        fs::write(dir.0.join("._video.mp4"), b"dummy").unwrap();
+        fs::write(dir.0.join("video.mp4"), b"dummy").unwrap();
+
+        let result = scan_dir_core(dir.0.to_str().unwrap());
+
+        assert_eq!(result.files.iter().map(|f| f.title.as_str()).collect::<Vec<_>>(), ["video"]);
+    }
+
+    #[test]
+    fn scan_dir_core_scans_a_root_inside_a_hidden_dir() {
+        let dir = TempDir::new("hidden_root");
+        let root = dir.0.join(".library");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("video.mp4"), b"dummy").unwrap();
+
+        let result = scan_dir_core(root.to_str().unwrap());
+
+        assert_eq!(result.files.len(), 1);
     }
 
     #[test]
