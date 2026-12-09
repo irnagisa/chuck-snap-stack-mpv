@@ -822,7 +822,11 @@
     "cancel": "Cancel",
     "done": "Downloaded: {{name}}",
     "error": "Download failed: {{name}}",
-    "cancelled": "Cancelled"
+    "cancelled": "Cancelled",
+    "copyUrl": "Copy URL",
+    "urlCopied": "URL copied",
+    "copyFailed": "Couldn't copy",
+    "retry": "Retry"
   },
   "confirm": {
     "cancel": "Cancel",

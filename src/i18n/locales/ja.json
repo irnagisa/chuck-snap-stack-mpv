@@ -822,7 +822,11 @@
     "cancel": "キャンセル",
     "done": "ダウンロード完了: {{name}}",
     "error": "ダウンロード失敗: {{name}}",
-    "cancelled": "キャンセルしました"
+    "cancelled": "キャンセルしました",
+    "copyUrl": "URL をコピー",
+    "urlCopied": "URL をコピーしました",
+    "copyFailed": "コピーできませんでした",
+    "retry": "やり直す"
   },
   "confirm": {
     "cancel": "キャンセル",

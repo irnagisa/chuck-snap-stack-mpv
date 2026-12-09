@@ -116,6 +116,32 @@ describe('clearFinished', () => {
 });
 
 // ---------------------------------------------------------------------------
+// retryJob
+// ---------------------------------------------------------------------------
+
+describe('retryJob', () => {
+  it('requeues a failed job at the end with the same url and clears the error', () => {
+    useDownloadStore.setState({
+      jobs: [
+        makeJob({ id: 'ng', phase: 'error', errorMsg: 'HTTP 404', title: 'old', url: 'https://example.com/a.mp4' }),
+        makeJob({ id: 'q', phase: 'queued' }),
+      ],
+    });
+    useDownloadStore.getState().retryJob('ng');
+    const jobs = useDownloadStore.getState().jobs;
+    expect(jobs.map((j) => j.id)).toEqual(['q', 'ng']);
+    expect(jobs[1]).toMatchObject({ url: 'https://example.com/a.mp4', errorMsg: '', title: '' });
+    expect(jobs[1].phase).not.toBe('error');
+  });
+
+  it('does nothing for a job that has not failed', () => {
+    useDownloadStore.setState({ jobs: [makeJob({ id: 'ok', phase: 'done' }), makeJob({ id: 'q', phase: 'queued' })] });
+    useDownloadStore.getState().retryJob('ok');
+    expect(useDownloadStore.getState().jobs.map((j) => [j.id, j.phase])).toEqual([['ok', 'done'], ['q', 'queued']]);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // cancelActive
 // ---------------------------------------------------------------------------
 

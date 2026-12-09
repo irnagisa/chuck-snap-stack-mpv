@@ -822,7 +822,11 @@
     "cancel": "取消",
     "done": "下载完成: {{name}}",
     "error": "下载失败: {{name}}",
-    "cancelled": "已取消"
+    "cancelled": "已取消",
+    "copyUrl": "复制 URL",
+    "urlCopied": "已复制 URL",
+    "copyFailed": "无法复制",
+    "retry": "重试"
   },
   "confirm": {
     "cancel": "取消",
