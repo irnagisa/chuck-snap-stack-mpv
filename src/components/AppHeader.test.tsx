@@ -164,7 +164,7 @@ describe('AppHeader', () => {
 
   it('clicking the duplicates button calls openDuplicates', () => {
     render(<AppHeader {...defaultProps()} />);
-    fireEvent.click(screen.getByRole('button', { name: '重複動画を検出' }));
+    fireEvent.click(screen.getByRole('button', { name: '重複の整理' }));
     expect(mockOpenDuplicates).toHaveBeenCalledOnce();
   });
 });

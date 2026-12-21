@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Star } from "lucide-react";
+import { Play, Star, ZoomIn } from "lucide-react";
 import { formatFileSize, parseSqliteDate } from "../../utils/time";
 import { Checkbox } from "../ui";
 import { ThumbImage } from "./MediaThumb";
@@ -25,13 +25,16 @@ interface Props {
   badge?: ReactNode;
   /** 日付の後ろに足す情報 (ビットレートなど) */
   extraMeta?: ReactNode;
+  /** 渡すと、サムネイルを押して実際のファイルを確認できる */
+  onPreview?: (item: CleanupItem) => void;
   /** チェックボックスの説明 (選べない理由など) */
   checkboxTitle?: string;
 }
 
 /** 整理候補の 1 行 (選んでゴミ箱へ移動する) */
-export function StorageCandidateRow({ item, checked, onToggle, disabled, badge, extraMeta, checkboxTitle }: Props) {
+export function StorageCandidateRow({ item, checked, onToggle, disabled, badge, extraMeta, onPreview, checkboxTitle }: Props) {
   const { t } = useTranslation();
+  const name = item.title ?? fileName(item.path);
   const seen = formatDate(item.lastSeenAt);
   const added = formatDate(item.createdAt);
   return (
@@ -42,11 +45,26 @@ export function StorageCandidateRow({ item, checked, onToggle, disabled, badge, 
         disabled={disabled}
         title={checkboxTitle}
       />
-      <span className={`${modal.miniThumb} ${modal.thumbBox}`}>
-        {item.thumbnail && <ThumbImage src={item.thumbnail} alt="" />}
-      </span>
+      {onPreview ? (
+        <button
+          type="button"
+          className={`${modal.miniThumb} ${modal.thumbBox} ${styles.previewThumb}`}
+          aria-label={t("storage.previewOpen", { name })}
+          title={t("storage.previewOpenHint")}
+          onClick={() => onPreview(item)}
+        >
+          {item.thumbnail && <ThumbImage src={item.thumbnail} alt="" />}
+          <span className={styles.previewIcon} aria-hidden>
+            {item.mediaType === "image" ? <ZoomIn /> : <Play fill="currentColor" />}
+          </span>
+        </button>
+      ) : (
+        <span className={`${modal.miniThumb} ${modal.thumbBox}`}>
+          {item.thumbnail && <ThumbImage src={item.thumbnail} alt="" />}
+        </span>
+      )}
       <span className={modal.fileText}>
-        <span className={modal.fileName}>{item.title ?? fileName(item.path)}</span>
+        <span className={modal.fileName}>{name}</span>
         <span className={modal.filePath}>{item.path}</span>
         <span className={styles.meta}>
           {item.rating > 0 && (

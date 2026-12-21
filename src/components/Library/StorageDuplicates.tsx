@@ -1,7 +1,9 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Fingerprint, LoaderCircle } from "lucide-react";
 import { formatFileSize } from "../../utils/time";
 import { Button } from "../ui";
+import { DuplicatePreviewDialog } from "./DuplicatePreviewDialog";
 import { StorageCandidateRow } from "./StorageCandidateRow";
 import type { DuplicateGroup, DuplicateGroups } from "./storageTypes";
 import modal from "./LibraryModal.module.css";
@@ -36,6 +38,8 @@ export function StorageDuplicates({
   disabled,
 }: Props) {
   const { t } = useTranslation();
+  /** プレビューで開いているグループと、最初に出すファイル */
+  const [preview, setPreview] = useState<{ group: DuplicateGroup; id: number } | null>(null);
   const hasClones = data.groups.some((g) => g.items.some((i) => i.cloneGroup != null));
 
   return (
@@ -96,6 +100,7 @@ export function StorageDuplicates({
                       item={item}
                       checked={checked}
                       onToggle={onToggle}
+                      onPreview={() => setPreview({ group, id: item.id })}
                       disabled={disabled || lastOne}
                       checkboxTitle={lastOne ? t("storage.dupKeepOne") : undefined}
                       badge={
@@ -115,6 +120,17 @@ export function StorageDuplicates({
             );
           })}
         </>
+      )}
+
+      {preview && (
+        <DuplicatePreviewDialog
+          group={preview.group}
+          initialId={preview.id}
+          selected={selected}
+          onToggle={onToggle}
+          disabled={disabled}
+          onClose={() => setPreview(null)}
+        />
       )}
     </div>
   );

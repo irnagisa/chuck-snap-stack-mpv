@@ -571,8 +571,11 @@ pub async fn db_batch_watcher_update(
 ) -> Result<(), String> {
     // watcher.rs 側で正規化済みだが、他の呼び出し元からも安全にできるよう
     // DB 書き込み境界でも念のため NFC 正規化を統一する
+    // 追加が届いてから反映するまでの間にアプリで消した・移したファイルは取り込まない
+    // (書き込みが終わるのを待ってから届くので、ミニプレイヤーで移してすぐ消すと消えた後に届く)
     let creates: Vec<WatcherCreate> = creates
         .into_iter()
+        .filter(|c| std::path::Path::new(&c.path).exists())
         .map(|c| WatcherCreate { path: normalize_path_str(&c.path), title: c.title })
         .collect();
     let removes: Vec<String> = removes.iter().map(|p| normalize_path_str(p)).collect();

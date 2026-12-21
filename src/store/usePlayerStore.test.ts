@@ -22,6 +22,7 @@ vi.mock('./useLibraryStore', () => ({
 }));
 
 import { invoke } from '@tauri-apps/api/core';
+import { useLibraryStore } from './useLibraryStore';
 import { usePlayerStore } from './usePlayerStore';
 import type { Video } from '../types';
 
@@ -312,5 +313,50 @@ describe('pauseResume / seekTo (mpv の返事を待たずに表示を変える)'
     vi.mocked(invoke).mockRejectedValueOnce(new Error('no mpv'));
     await usePlayerStore.getState().seekTo(60);
     expect(usePlayerStore.getState().playbackTime).toBe(10);
+  });
+});
+
+describe('dropRemovedVideo', () => {
+  const [a, b, c] = [makeVideo(1), makeVideo(2), makeVideo(3)];
+  const playedPaths = () =>
+    vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'play').map(([, args]) => (args as { path: string }).path);
+
+  beforeEach(() => {
+    const updateProgress = vi.fn(() => Promise.resolve());
+    vi.mocked(useLibraryStore.getState).mockReturnValue({
+      updateProgress,
+      incrementWatchCount: vi.fn(() => Promise.resolve()),
+    } as unknown as ReturnType<typeof useLibraryStore.getState>);
+    vi.mocked(invoke).mockReset();
+    vi.mocked(invoke).mockResolvedValue([]);
+  });
+
+  it('再生中の動画を消したら次の動画を再生し、消した動画の再生位置は保存しない', async () => {
+    usePlayerStore.setState({ currentVideo: b, queue: [a, b, c], queueIndex: 1, originalQueue: [c, b, a], playbackTime: 30 });
+    await usePlayerStore.getState().dropRemovedVideo(2);
+    const s = usePlayerStore.getState();
+    expect(s.currentVideo?.id).toBe(3);
+    expect(s.queue.map((v) => v.id)).toEqual([1, 3]);
+    expect(s.queueIndex).toBe(1);
+    expect(s.originalQueue.map((v) => v.id)).toEqual([3, 1]);
+    expect(playedPaths()).toEqual([c.path]);
+    expect(useLibraryStore.getState().updateProgress).not.toHaveBeenCalled();
+  });
+
+  it('次の動画がなければ再生を終える', async () => {
+    usePlayerStore.setState({ currentVideo: c, queue: [a, c], queueIndex: 1, playbackTime: 30, isMiniPlayer: true });
+    await usePlayerStore.getState().dropRemovedVideo(3);
+    expect(usePlayerStore.getState()).toMatchObject({ currentVideo: null, queue: [], isMiniPlayer: false });
+    expect(playedPaths()).toEqual([]);
+    expect(invoke).toHaveBeenCalledWith('quit_mpv');
+  });
+
+  it('もう次へ進んでいたら、キューから外すだけで再生は続ける', async () => {
+    usePlayerStore.setState({ currentVideo: b, queue: [a, b, c], queueIndex: 1 });
+    await usePlayerStore.getState().dropRemovedVideo(1);
+    const s = usePlayerStore.getState();
+    expect(s.currentVideo?.id).toBe(2);
+    expect(s.queueIndex).toBe(0);
+    expect(playedPaths()).toEqual([]);
   });
 });

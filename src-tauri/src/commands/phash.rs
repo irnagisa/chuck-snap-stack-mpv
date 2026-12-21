@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::process::Stdio;
 
 use image::DynamicImage;
@@ -260,54 +259,6 @@ mod tests {
         let _ = phash_from_image(&gradient_h());
     }
 
-    // ── union-find ───────────────────────────────────────────────────────────
-
-    #[test]
-    fn union_find_singleton_roots_to_self() {
-        let mut parent: Vec<usize> = (0..5).collect();
-        for i in 0..5 {
-            assert_eq!(find(&mut parent, i), i);
-        }
-    }
-
-    #[test]
-    fn union_find_joins_two_elements() {
-        let mut parent = vec![0, 1, 2];
-        union(&mut parent, 0, 1);
-        assert_eq!(find(&mut parent, 0), find(&mut parent, 1));
-    }
-
-    #[test]
-    fn union_find_is_transitive() {
-        let mut parent: Vec<usize> = (0..5).collect();
-        union(&mut parent, 0, 1);
-        union(&mut parent, 1, 2);
-        // 0 and 2 are in the same set transitively
-        assert_eq!(find(&mut parent, 0), find(&mut parent, 2));
-    }
-
-    #[test]
-    fn union_find_does_not_merge_disjoint_sets() {
-        let mut parent: Vec<usize> = (0..4).collect();
-        union(&mut parent, 0, 1);
-        union(&mut parent, 2, 3);
-        assert_eq!(find(&mut parent, 0), find(&mut parent, 1));
-        assert_eq!(find(&mut parent, 2), find(&mut parent, 3));
-        assert_ne!(find(&mut parent, 0), find(&mut parent, 2));
-    }
-
-    #[test]
-    fn union_find_path_compression_is_idempotent() {
-        let mut parent: Vec<usize> = (0..5).collect();
-        union(&mut parent, 0, 1);
-        union(&mut parent, 1, 2);
-        union(&mut parent, 2, 3);
-        let root_first = find(&mut parent, 0);
-        let root_second = find(&mut parent, 0);
-        assert_eq!(root_first, root_second);
-        assert_eq!(root_first, find(&mut parent, 3));
-    }
-
     // ── DB schema ────────────────────────────────────────────────────────────
 
     #[test]
@@ -327,78 +278,6 @@ mod tests {
         save_phash(&conn, 999, "1").unwrap();
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM media_phash", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0);
-    }
-
-    #[test]
-    fn find_similar_videos_groups_identical_hashes() {
-        // Simulate the N² grouping logic used in db_find_similar_videos.
-        // 42 vs 65535: distance = popcount(42 ^ 65535) = 14 bits → well above threshold 8
-        let hashes: Vec<u64> = vec![42, 42, 65535, 42];
-        let n = hashes.len();
-        let mut parent: Vec<usize> = (0..n).collect();
-
-        for i in 0..n {
-            for j in (i + 1)..n {
-                if hamming_distance(hashes[i], hashes[j]) <= 8 {
-                    union(&mut parent, i, j);
-                }
-            }
-        }
-
-        // Indices 0, 1, 3 share hash 42 → same root
-        assert_eq!(find(&mut parent, 0), find(&mut parent, 1));
-        assert_eq!(find(&mut parent, 0), find(&mut parent, 3));
-        // Index 2 (hash 65535) is isolated (distance to 42 = 14 > 8)
-        assert_ne!(find(&mut parent, 0), find(&mut parent, 2));
-    }
-
-    #[test]
-    fn find_similar_videos_respects_threshold() {
-        // Distance between 0 and 7 (0b111) = 3 bits
-        let hashes: Vec<u64> = vec![0, 7];
-        let n = hashes.len();
-
-        // Threshold 2: too strict, should NOT group
-        let mut parent_strict: Vec<usize> = (0..n).collect();
-        for i in 0..n {
-            for j in (i + 1)..n {
-                if hamming_distance(hashes[i], hashes[j]) <= 2 {
-                    union(&mut parent_strict, i, j);
-                }
-            }
-        }
-        assert_ne!(find(&mut parent_strict, 0), find(&mut parent_strict, 1));
-
-        // Threshold 4: loose enough, should group
-        let mut parent_loose: Vec<usize> = (0..n).collect();
-        for i in 0..n {
-            for j in (i + 1)..n {
-                if hamming_distance(hashes[i], hashes[j]) <= 4 {
-                    union(&mut parent_loose, i, j);
-                }
-            }
-        }
-        assert_eq!(find(&mut parent_loose, 0), find(&mut parent_loose, 1));
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Union-Find (for grouping similar videos)
-// ---------------------------------------------------------------------------
-
-fn find(parent: &mut [usize], mut x: usize) -> usize {
-    while parent[x] != x {
-        parent[x] = parent[parent[x]]; // path compression (halving)
-        x = parent[x];
-    }
-    x
-}
-
-fn union(parent: &mut [usize], x: usize, y: usize) {
-    let px = find(parent, x);
-    let py = find(parent, y);
-    if px != py {
-        parent[px] = py;
     }
 }
 
@@ -605,79 +484,6 @@ pub async fn db_compute_video_phash(
     }
 
     Ok(hash_str)
-}
-
-/// Find groups of visually similar videos using pHash Hamming distance.
-/// `threshold` is the maximum Hamming distance (0–64) to consider two videos
-/// similar; a value of 8 works well in practice.
-#[tauri::command]
-pub async fn db_find_similar_videos(
-    db_state: tauri::State<'_, DbState>,
-    threshold: u32,
-) -> Result<Vec<Vec<SimilarVideo>>, String> {
-    let videos: Vec<SimilarVideo> = {
-        let conn = db_state.conn_read()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT v.id, v.path, v.title, v.thumbnail, v.duration, p.phash \
-                 FROM videos v JOIN media_phash p ON p.video_id = v.id \
-                 WHERE v.media_type = 'video'",
-            )
-            .map_err(|e| e.to_string())?;
-
-        let rows: Vec<SimilarVideo> = stmt
-            .query_map([], |row| {
-                Ok(SimilarVideo {
-                    id: row.get(0)?,
-                    path: row.get(1)?,
-                    title: row.get(2)?,
-                    thumbnail: row.get(3)?,
-                    duration: row.get(4)?,
-                    phash: row.get(5)?,
-                })
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        rows
-    };
-
-    tokio::task::spawn_blocking(move || {
-        let hashes: Vec<u64> = videos
-            .iter()
-            .map(|v| v.phash.parse().unwrap_or(0))
-            .collect();
-
-        let n = videos.len();
-        let mut parent: Vec<usize> = (0..n).collect();
-
-        for i in 0..n {
-            for j in (i + 1)..n {
-                if hamming_distance(hashes[i], hashes[j]) <= threshold {
-                    union(&mut parent, i, j);
-                }
-            }
-        }
-
-        let mut group_map: HashMap<usize, Vec<usize>> = HashMap::new();
-        for i in 0..n {
-            let root = find(&mut parent, i);
-            group_map.entry(root).or_default().push(i);
-        }
-
-        let mut result: Vec<Vec<SimilarVideo>> = group_map
-            .into_values()
-            .filter(|g| g.len() > 1)
-            .map(|group| group.iter().map(|&i| videos[i].clone()).collect())
-            .collect();
-
-        // Largest groups first
-        result.sort_by_key(|g| std::cmp::Reverse(g.len()));
-
-        result
-    })
-    .await
-    .map_err(|e| e.to_string())
 }
 
 /// Returns the stored pHash string for a video, or null if not yet computed.

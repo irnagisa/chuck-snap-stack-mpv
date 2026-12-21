@@ -10,7 +10,6 @@ import { BulkCategoryModal } from './Library/BulkCategoryModal';
 import { BulkRenameModal } from './Library/BulkRenameModal';
 import { BulkRatingModal } from './Library/BulkRatingModal';
 import { BulkMoveDirModal } from './Library/BulkMoveDirModal';
-import { DuplicatesModal } from './Library/DuplicatesModal';
 import { BulkGroupModal } from './Library/BulkGroupModal';
 import { GroupSuggestionsModal } from './Library/GroupSuggestionsModal';
 import { MissingFilesModal } from './Library/MissingFilesModal';
@@ -32,11 +31,10 @@ export function AppModals({ selectedVideoIds, selectedVideos, onClearSelection }
   const {
     showSettings, closeSettings,
     showDownload, closeDownload,
-    showDuplicates, closeDuplicates,
     showGroupSuggestions, closeGroupSuggestions,
     showMissingFiles, closeMissingFiles,
     showStats, closeStats,
-    showStorage, closeStorage,
+    showStorage, storageDuplicates, closeStorage,
     showExport, closeExport,
     showSmartPlaylist, closeSmartPlaylist,
     activePlaylist, closePlaylist,
@@ -51,15 +49,13 @@ export function AppModals({ selectedVideoIds, selectedVideos, onClearSelection }
 
       {showDownload && <DownloadModal onClose={closeDownload} />}
 
-      {showDuplicates && <DuplicatesModal onClose={closeDuplicates} />}
-
       {showGroupSuggestions && <GroupSuggestionsModal onClose={closeGroupSuggestions} />}
 
       {showMissingFiles && <MissingFilesModal onClose={closeMissingFiles} />}
 
       {showStats && <StatsModal onClose={closeStats} />}
 
-      {showStorage && <StorageModal onClose={closeStorage} />}
+      {showStorage && <StorageModal initialKind={storageDuplicates ? 'duplicates' : undefined} onClose={closeStorage} />}
 
       {showExport && <ExportModal onClose={closeExport} />}
 

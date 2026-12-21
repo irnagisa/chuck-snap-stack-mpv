@@ -125,6 +125,8 @@ function SizeBars({ items }: { items: { label: string; bytes: number; count: num
 }
 
 interface Props {
+  /** 最初に出す整理候補の種類。渡すと、その一覧までスクロールして開く */
+  initialKind?: CandidateKind;
   onClose: () => void;
 }
 
@@ -132,7 +134,7 @@ interface Props {
  * ストレージの使用状況と整理
  * (容量の内訳・サムネイルの掃除・ゴミ箱と退避フォルダ・整理候補のゴミ箱移動・重複の整理・まとめて AV1 変換)
  */
-export function StorageModal({ onClose }: Props) {
+export function StorageModal({ initialKind, onClose }: Props) {
   const { t } = useTranslation();
   const removeMultiple = useLibraryStore((s) => s.removeMultiple);
   const generateThumbnails = useLibraryStore((s) => s.generateThumbnails);
@@ -145,7 +147,7 @@ export function StorageModal({ onClose }: Props) {
   /** 出しているのが今回集計した結果。前回の結果のうちは、それを元にした操作 (削除など) をさせない */
   const [overviewFresh, setOverviewFresh] = useState(false);
   const [overviewError, setOverviewError] = useState<string | null>(null);
-  const [kind, setKind] = useState<CandidateKind>("large");
+  const [kind, setKind] = useState<CandidateKind>(initialKind ?? "large");
   /** 種別・拡張子の内訳をどのドライブで出すか */
   const [scope, setScope] = useState<string>(SCOPE_ALL);
   /** 整理候補を絞るフォルダ ("" = すべて) */
@@ -261,6 +263,21 @@ export function StorageModal({ onClose }: Props) {
     setSelected(new Set());
     loadCandidates(kind);
   }, [kind, activeDir, loadCandidates]);
+
+  /**
+   * 一覧を指定して開いたときは、そこまでスクロールしておく。
+   * 上の内訳や一覧は後から読み込まれて高さが変わるので、済むか、触られるまで合わせ直す
+   */
+  const candidatesRef = useRef<HTMLElement>(null);
+  const followCandidates = useRef(initialKind != null);
+  const stopFollowing = () => {
+    followCandidates.current = false;
+  };
+  useEffect(() => {
+    if (!followCandidates.current) return;
+    candidatesRef.current?.scrollIntoView({ block: "start" });
+    if ((overviewFresh || overviewError) && !candidatesLoading) followCandidates.current = false;
+  }, [overview, overviewFresh, overviewError, dupes, loadedCandidates, candidatesLoading]);
 
   /**
    * 一覧を読み直さずにすぐ外す動画。変換をこの画面から始める高ビットレート・無音の一覧だけ
@@ -929,10 +946,15 @@ export function StorageModal({ onClose }: Props) {
           </>
         }
       >
-        <div className={styles.root}>
+        <div
+          className={styles.root}
+          onWheelCapture={stopFollowing}
+          onPointerDownCapture={stopFollowing}
+          onKeyDownCapture={stopFollowing}
+        >
           {renderOverview()}
 
-          <section className={styles.candidates}>
+          <section ref={candidatesRef} className={styles.candidates}>
             <div className={styles.candidatesHead}>
               <h3 className={styles.heading}>{t("storage.candidatesHeading")}</h3>
               <SegmentedControl

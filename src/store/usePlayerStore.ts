@@ -67,6 +67,8 @@ interface PlayerActions {
   reorderQueue: (newQueue: Video[]) => void;
   removeFromQueue: (videoId: number) => void;
   jumpToQueue: (index: number) => Promise<void>;
+  /** ライブラリから消した動画をキューから外す。再生中のものなら次へ進み、次がなければ再生を終える */
+  dropRemovedVideo: (videoId: number) => Promise<void>;
   patchVideoFields: (videoId: number, updates: Partial<Video>) => void;
 }
 
@@ -540,6 +542,27 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
       invoke<Chapter[]>('get_chapters', { videoPath: video.path })
         .then((chapters) => set({ chapters }))
         .catch(() => { set({ chapters: [] }); });
+    },
+
+    dropRemovedVideo: async (videoId: number) => {
+      const { currentVideo, queue, queueIndex, originalQueue } = get();
+      const rest = queue.filter((v) => v.id !== videoId);
+      // 消した動画の位置には次の動画が詰まる
+      const index = queueIndex - queue.slice(0, Math.max(0, queueIndex)).filter((v) => v.id === videoId).length;
+      set({ queue: rest, queueIndex: index, originalQueue: originalQueue.filter((v) => v.id !== videoId) });
+      if (currentVideo?.id !== videoId) return;
+
+      // もう無い動画の再生位置を保存しないように、先に外しておく
+      set({ currentVideo: null, playbackTime: 0 });
+      if (index >= 0 && index < rest.length) {
+        try {
+          await get().jumpToQueue(index);
+          return;
+        } catch (e) {
+          console.error('[dropRemovedVideo] 次の動画を再生できません:', e);
+        }
+      }
+      await get().quit();
     },
 
     // useLibraryStore 側で動画情報 (評価等) を更新した際、

@@ -106,7 +106,7 @@ export function MissingFilesModal({ onClose }: Props) {
           </Button>
           {items.length > 0 && (
             <Button variant="danger" disabled={selected.size === 0 || removing} onClick={handleRemove}>
-              {removing ? t('duplicates.processing') : t('missingFiles.removeSelected', { count: selectedCount })}
+              {removing ? t('missingFiles.processing') : t('missingFiles.removeSelected', { count: selectedCount })}
             </Button>
           )}
         </>
