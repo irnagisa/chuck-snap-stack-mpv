@@ -23,6 +23,10 @@ pub struct AppSettings {
     pub ffprobe_path: String,
     pub ytdlp_path: String,
     pub transcode_during_playback: TranscodeDuringPlayback,
+    /// 動画ごとの音量の差をならす。設定 `normalize_loudness`
+    pub normalize_loudness: bool,
+    /// ならすときの目標の音量 (LUFS)。設定 `loudness_target`
+    pub loudness_target: f64,
 }
 
 pub type SharedAppSettings = Arc<Mutex<AppSettings>>;
@@ -35,6 +39,8 @@ impl AppSettings {
             ffprobe_path: "ffprobe".to_string(),
             ytdlp_path: String::new(),
             transcode_during_playback: TranscodeDuringPlayback::default(),
+            normalize_loudness: true,
+            loudness_target: super::loudness::DEFAULT_TARGET_LUFS,
         }))
     }
 }
@@ -118,14 +124,20 @@ fn validate_executable_path(path: &str, name: &str) -> Result<(), String> {
 }
 
 /// フロントエンドから設定値を受け取り、Rust 側の状態を更新する。
+/// 音量をならす設定が変わったら、再生中の動画にすぐ反映する
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn update_settings(
     state: tauri::State<'_, SharedAppSettings>,
+    db_state: tauri::State<'_, crate::db::DbState>,
+    mpv_state: tauri::State<'_, super::mpv::SharedMpvState>,
     mpv_path: String,
     ffmpeg_path: String,
     ffprobe_path: String,
     ytdlp_path: String,
     transcode_during_playback: TranscodeDuringPlayback,
+    normalize_loudness: Option<bool>,
+    loudness_target: Option<f64>,
 ) -> Result<(), String> {
     validate_executable_path(&mpv_path, "mpv")?;
     validate_executable_path(&ffmpeg_path, "ffmpeg")?;
@@ -135,11 +147,24 @@ pub async fn update_settings(
         validate_executable_path(&ytdlp_path, "yt-dlp")?;
     }
 
-    let mut s = state.lock().map_err(|e| e.to_string())?;
-    s.mpv_path = mpv_path;
-    s.ffmpeg_path = ffmpeg_path;
-    s.ffprobe_path = ffprobe_path;
-    s.ytdlp_path = ytdlp_path;
-    s.transcode_during_playback = transcode_during_playback;
+    let loudness_changed = {
+        let mut s = state.lock().map_err(|e| e.to_string())?;
+        s.mpv_path = mpv_path;
+        s.ffmpeg_path = ffmpeg_path;
+        s.ffprobe_path = ffprobe_path;
+        s.ytdlp_path = ytdlp_path;
+        s.transcode_during_playback = transcode_during_playback;
+        let before = (s.normalize_loudness, s.loudness_target);
+        if let Some(v) = normalize_loudness {
+            s.normalize_loudness = v;
+        }
+        if let Some(v) = loudness_target {
+            s.loudness_target = super::loudness::clamp_target(v);
+        }
+        before != (s.normalize_loudness, s.loudness_target)
+    };
+    if loudness_changed {
+        super::mpv::reapply_gain(&mpv_state, &db_state, &state);
+    }
     Ok(())
 }

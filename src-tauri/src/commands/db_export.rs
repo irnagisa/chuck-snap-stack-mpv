@@ -3,6 +3,7 @@ use serde_json::Value;
 use tauri::State;
 
 use crate::db::DbState;
+use super::utils::validate_text_path;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -174,10 +175,10 @@ pub async fn db_import_backup(
                 "INSERT OR IGNORE INTO videos
                   (id, path, title, duration, thumbnail, watched_at, progress, rating,
                    category_id, has_audio, watch_count, created_at, group_id, group_position,
-                   media_type, status, source_url, source_type)
+                   media_type, status, source_url, source_type, volume_offset)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,COALESCE(?12,CURRENT_TIMESTAMP),
                          (SELECT id FROM media_groups WHERE id = ?13),?14,
-                         COALESCE(?15,'video'),COALESCE(?16,'active'),?17,?18)",
+                         COALESCE(?15,'video'),COALESCE(?16,'active'),?17,?18,?19)",
                 rusqlite::params![
                     row.get("id").and_then(|v| v.as_i64()),
                     row.get("path").and_then(|v| v.as_str()),
@@ -197,6 +198,7 @@ pub async fn db_import_backup(
                     row.get("status").and_then(|v| v.as_str()),
                     row.get("source_url").and_then(|v| v.as_str()),
                     row.get("source_type").and_then(|v| v.as_str()),
+                    row.get("volume_offset").and_then(|v| v.as_f64()).map(super::loudness::clamp_offset).unwrap_or(0.0),
                 ],
             ).map_err(|e| e.to_string())?;
         }
@@ -280,4 +282,27 @@ fn chrono_or_fallback() -> String {
             format!("2024-01-01T{h:02}:{m:02}:{s:02}Z (unix={secs})")
         })
         .unwrap_or_else(|_| "unknown".to_string())
+}
+
+// ── 書き出したファイルの保存・読み込み (書き出し画面から) ─────────────────────────
+
+/// テキストファイルを保存する。
+#[tauri::command]
+pub async fn save_text_file(path: String, content: String) -> Result<(), String> {
+    validate_text_path(&path)?;
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(|e| e.to_string())?;
+    }
+    tokio::fs::write(&path, content.as_bytes())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// テキストファイルを読み込む。
+#[tauri::command]
+pub async fn read_text_file(path: String) -> Result<String, String> {
+    validate_text_path(&path)?;
+    tokio::fs::read_to_string(&path)
+        .await
+        .map_err(|e| e.to_string())
 }

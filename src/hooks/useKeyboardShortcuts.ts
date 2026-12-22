@@ -32,8 +32,14 @@ export function useKeyboardShortcuts({ onEscape }: Options = {}) {
     });
 
     const handler = async (e: KeyboardEvent) => {
+      // Cmd / Ctrl / Option との組み合わせ (Cmd+F など) はアプリや OS のショートカットなので取らない。
+      // Shift は大文字の割り当て (N / P など) に使うので見ない
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // IME で変換中のキーは文字入力の一部
+      if (e.isComposing) return;
       const target = e.target as HTMLElement;
       if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return;
+      if (target.isContentEditable) return;
 
       const b = bindingsRef.current;
       const key = e.key;

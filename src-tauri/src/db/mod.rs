@@ -1,5 +1,6 @@
 pub mod migrations;
 pub mod schema;
+pub mod sql;
 
 use std::path::Path;
 use std::sync::Mutex;

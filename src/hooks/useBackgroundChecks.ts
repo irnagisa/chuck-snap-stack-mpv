@@ -19,12 +19,15 @@ const RESCAN_MS = 10 * 60_000;
 const SILENCE_BATCH = 20;
 /** 映像の情報 (ffprobe) を一度に取ってくる件数 */
 const PROBE_BATCH = 50;
+/** 音量の測定で一度に取ってくる件数 */
+const LOUDNESS_BATCH = 20;
 
 const INPUT_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel"] as const;
 
 /**
- * 何もしていないときに、整理画面の確認 (映像の情報・pHash・無音の簡易判定) を 1 本ずつ進めておく。
- * 結果は DB に保存されるので、整理画面を開いたときに待たずに済む。
+ * 何もしていないときに、整理画面の確認 (映像の情報・pHash・無音の簡易判定) と、
+ * 再生するときに動画どうしの音量の差をならすための音量の測定を 1 本ずつ進めておく。
+ * 結果は DB に保存されるので、整理画面を開いたときや再生するときに待たずに済む。
  * 再生中・変換中・アプリを操作している間・画面から確認を始めている間は休む。
  * ffmpeg は優先度を下げて起動される (Rust の `background_command`)
  */
@@ -44,6 +47,7 @@ export function useBackgroundChecks() {
     const failedPhash = new Set<number>();
     const failedSilence = new Set<number>();
     const failedProbe = new Set<number>();
+    const failedLoudness = new Set<number>();
 
     const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
     const canRun = () => {
@@ -91,6 +95,27 @@ export function useBackgroundChecks() {
       }
     };
 
+    /** 再生するときに音量をならすための測定 (揃えない設定なら測らない) */
+    const runLoudness = async () => {
+      while (!stopped && useSettingsStore.getState().normalizeLoudness) {
+        const pending = (
+          await invoke<{ id: number }[]>("get_videos_without_loudness", {
+            limit: LOUDNESS_BATCH + failedLoudness.size,
+          }).catch(() => [] as { id: number }[])
+        ).filter((v) => !failedLoudness.has(v.id));
+        if (pending.length === 0) return;
+        for (const v of pending.slice(0, LOUDNESS_BATCH)) {
+          if (!(await waitUntilIdle())) return;
+          try {
+            await invoke("measure_loudness", { videoId: v.id });
+          } catch (e) {
+            failedLoudness.add(v.id);
+            console.debug("[backgroundChecks] measure_loudness:", v.id, e);
+          }
+        }
+      }
+    };
+
     const runSilence = async () => {
       while (!stopped) {
         const pending = (
@@ -116,6 +141,8 @@ export function useBackgroundChecks() {
       while (!stopped) {
         if (!(await waitUntilIdle())) return;
         await runProbe();
+        if (stopped) return;
+        await runLoudness();
         if (stopped) return;
         await runPhash();
         if (stopped) return;

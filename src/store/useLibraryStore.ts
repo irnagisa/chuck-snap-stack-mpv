@@ -43,7 +43,9 @@ async function recordRecentFolder(dir: string): Promise<void> {
   });
 }
 
-export type SortBy = 'created_at' | 'duration' | 'rating' | 'file_size';
+export type SortBy =
+  | 'created_at' | 'duration' | 'rating' | 'file_size'
+  | 'title' | 'last_viewed_at' | 'watch_count' | 'random';
 export type SortOrder = 'desc' | 'asc';
 export type WatchedStatus = 'all' | 'watched' | 'unwatched';
 export type TagFilterMode = 'and' | 'or';
@@ -83,6 +85,8 @@ interface LibraryState {
   filterCollapseGroups: boolean;
   filterSortBy: SortBy;
   filterSortOrder: SortOrder;
+  /** 並び順 random の種。選び直すたびに変わり、同じ種のあいだはページを送っても順が変わらない */
+  filterSortSeed: number;
   /** 表示中の動画が入っているグループ (動画 ID → グループ) */
   videoGroups: Record<number, VideoGroupInfo>;
   watchDirs: string[];
@@ -150,6 +154,10 @@ interface LibraryActions {
   confirmDirMissing: (dir: string) => Promise<void>;
   dismissDirRemoved: (dir: string) => void;
   handleWatchDirRenamed: (oldDir: string, newDir: string) => Promise<void>;
+  /** 監視フォルダの中のフォルダの名前が変わった・フォルダが移された */
+  handleDirRenamed: (oldDir: string, newDir: string) => Promise<void>;
+  /** 監視フォルダの中のフォルダが外へ移された・ゴミ箱へ入れられた。中の動画を「見つからない」にする */
+  handleDirRemoved: (dir: string) => Promise<void>;
 }
 
 // Tag 配列の内容が同一かどうかを比較する (fetchVideos での参照正規化用)
@@ -206,6 +214,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
   filterCollapseGroups: readCollapseGroups(),
   filterSortBy: 'created_at',
   filterSortOrder: 'desc',
+  filterSortSeed: 0,
   videoGroups: {},
   watchDirs: [],
   isScanning: false,
@@ -249,7 +258,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
 
   fetchVideos: async () => {
     const {
-      currentPage, pageSize, filterSortBy, filterSortOrder,
+      currentPage, pageSize, filterSortBy, filterSortOrder, filterSortSeed,
       filterSearch, filterCategoryId, filterTagIds, filterTagMode,
       filterMinRating, filterRatingMode, filterHasAudio, filterMinDuration, filterMaxDuration,
       filterWatchedStatus, filterNewOnly, filterWatchDir, filterMediaType, filterAv1, filterCollapseGroups,
@@ -279,6 +288,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
         filterCollapseGroups,
         filterSortBy,
         filterSortOrder,
+        filterSortSeed,
         currentPage,
         pageSize,
       },
@@ -316,7 +326,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
   },
 
   fetchAllForShuffle: async (opts) => {
-    const { filterSortBy, filterSortOrder } = get();
+    const { filterSortBy, filterSortOrder, filterSortSeed } = get();
     return invoke<Video[]>('db_fetch_all_for_shuffle', {
       filter: {
         filterSearch: get().filterSearch,
@@ -336,6 +346,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
         filterCollapseGroups: opts?.collapseGroups ?? get().filterCollapseGroups,
         filterSortBy,
         filterSortOrder,
+        filterSortSeed,
         currentPage: 1,
         pageSize: 999999,
       },
@@ -449,7 +460,9 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
   },
 
   setSort: async (sortBy: SortBy, sortOrder: SortOrder) => {
-    set({ filterSortBy: sortBy, filterSortOrder: sortOrder, currentPage: 1 });
+    // random は選ぶたびに混ぜ直す (もう一度選ぶ・「並べ直す」で別の順になる)
+    const filterSortSeed = sortBy === 'random' ? Math.floor(Math.random() * 2147483647) : get().filterSortSeed;
+    set({ filterSortBy: sortBy, filterSortOrder: sortOrder, filterSortSeed, currentPage: 1 });
     await get().fetchVideos();
   },
 
@@ -564,6 +577,11 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
   },
 
   generateThumbnails: async () => {
+    // 取り込んだ項目のファイルの同一性を記録しておく (名前の変更・移動のあとも同じ項目として追えるように)。
+    // 起動時と取り込みのたびに呼ばれるので、ここでまとめて埋める
+    invoke('db_fill_file_identities').catch((e: unknown) => {
+      console.error('[generateThumbnails] ファイルの同一性の記録に失敗しました:', e);
+    });
     await generateThumbnailsWorker(get, set, async () => { await get().fetchVideos(); });
   },
 
@@ -761,6 +779,16 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
     set((state) => ({
       pendingRemovedWatchDirs: state.pendingRemovedWatchDirs.filter((d) => d !== dir),
     }));
+  },
+
+  handleDirRenamed: async (oldDir: string, newDir: string) => {
+    await invoke('db_rename_dir_paths', { oldDir, newDir });
+    await get().fetchVideos();
+  },
+
+  handleDirRemoved: async (dir: string) => {
+    const changed = await invoke<number>('db_mark_dir_paths_missing', { dir });
+    if (changed > 0) await get().fetchVideos();
   },
 
   handleWatchDirRenamed: async (oldDir: string, newDir: string) => {
