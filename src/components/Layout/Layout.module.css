@@ -31,6 +31,9 @@
     flex: none;
     width: 100%;
     height: 100%;
+    /* content-visibility は Safari 18 から。macOS 14 の WebKit (Safari 17) では効かず、
+       隠したはずの画面がミニプレイヤーやホームの上に描かれるので visibility でも隠す (配置は保つ) */
+    visibility: hidden;
     content-visibility: hidden;
     pointer-events: none;
   }
