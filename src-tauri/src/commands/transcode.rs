@@ -1462,20 +1462,6 @@ pub enum SourceDisposal {
     Quarantine { location: String },
 }
 
-/// OS のゴミ箱へ移動する。
-/// macOS では NSFileManager を使う (Finder 経由の既定方式はオートメーション権限が必要で、
-/// 権限未許可時や外部ボリュームで失敗しやすいため)。
-fn move_to_os_trash(path: &Path) -> Result<(), String> {
-    #[allow(unused_mut)]
-    let mut ctx = trash::TrashContext::default();
-    #[cfg(target_os = "macos")]
-    {
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        ctx.set_delete_method(DeleteMethod::NsFileManager);
-    }
-    ctx.delete(path).map_err(|e| e.to_string())
-}
-
 /// 退避先パスを決める: `<dir>/.ChuckSnapStackTrash/<ファイル名>.trashed` (重複時は連番)
 fn quarantine_path_for(input: &Path) -> Result<std::path::PathBuf, String> {
     let dir = input
@@ -1494,7 +1480,7 @@ fn quarantine_path_for(input: &Path) -> Result<std::path::PathBuf, String> {
 /// 権限不足など) は同じディレクトリ内の退避フォルダへリネームで移動する。
 /// どちらも失敗した場合はエラーを返し、元ファイルには一切手を付けない (完全削除は行わない)。
 fn dispose_source(input: &Path, expected: &FileFingerprint) -> Result<SourceDisposal, String> {
-    let trash_err = match move_to_os_trash(input) {
+    let trash_err = match crate::commands::library::files::move_to_os_trash(input) {
         Ok(()) => return Ok(SourceDisposal::Trash),
         Err(e) => e,
     };
