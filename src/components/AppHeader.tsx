@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { memo, useId, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { motion } from "motion/react";
 import {
@@ -45,7 +45,7 @@ const NAV_ITEMS: { view: MainView; label: string; icon: ReactNode }[] = [
   { view: "library", label: "ライブラリ", icon: <Library aria-hidden /> },
 ];
 
-export function AppHeader({
+export const AppHeader = memo(function AppHeader({
   mainView,
   searchInput,
   useDirAsCategory,
@@ -181,4 +181,4 @@ export function AppHeader({
       </div>
     </header>
   );
-}
+});

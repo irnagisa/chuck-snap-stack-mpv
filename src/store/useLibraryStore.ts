@@ -611,9 +611,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
 
   updateProgress: async (videoId: number, progress: number) => {
     await invoke('db_update_progress', { videoId, progress });
-    set((state) => ({
-      videos: state.videos.map((v) => v.id === videoId ? { ...v, progress } : v),
-    }));
+    get().patchVideo(videoId, { progress });
   },
 
   updateVideo: async (videoId: number, updates: Partial<Pick<Video, 'title' | 'rating' | 'path' | 'media_type' | 'source_url' | 'created_at'>>) => {
@@ -812,12 +810,11 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
 
   incrementWatchCount: async (videoId: number) => {
     await invoke('db_increment_watch_count', { videoId });
-    set((state) => ({
-      videos: state.videos.map((v) =>
-        v.id === videoId
-          ? { ...v, watch_count: (v.watch_count ?? 0) + 1, status: v.status === 'inbox' ? 'active' : v.status }
-          : v
-      ),
-    }));
+    const video = get().videos.find((v) => v.id === videoId);
+    if (!video) return; // 表示中のページに無ければ一覧は描き直さない
+    get().patchVideo(videoId, {
+      watch_count: (video.watch_count ?? 0) + 1,
+      status: video.status === 'inbox' ? 'active' : video.status,
+    });
   },
 }));

@@ -1,4 +1,4 @@
-import { useState, useEffect, type ReactNode } from "react";
+import { memo, useState, useEffect, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/shallow";
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, BookmarkPlus, Dices, Film, Image as ImageIcon, Layers, LayoutGrid, List, Music, RotateCcw, Shuffle, SlidersHorizontal, Sparkles, X } from "lucide-react";
@@ -18,7 +18,7 @@ import type {
   RatingMode,
 } from "../../store/useLibraryStore";
 
-export function LibraryFilterBar() {
+export const LibraryFilterBar = memo(function LibraryFilterBar() {
   const { t } = useTranslation();
 
   const {
@@ -508,7 +508,7 @@ export function LibraryFilterBar() {
       </div>
     </div>
   );
-}
+});
 
 function FilterField({ label, children }: { label: string; children: ReactNode }) {
   return (

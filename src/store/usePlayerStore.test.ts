@@ -474,3 +474,89 @@ describe('ミニプレイヤーから戻る', () => {
     expect(exitCalls()).toBe(1);
   });
 });
+
+describe('キューの切り替え (mpv の反応を待たない)', () => {
+  const mockInvoke = vi.mocked(invoke);
+  const [a, b, c, d] = [1, 2, 3, 4].map(makeVideo);
+  const playedPaths = () =>
+    mockInvoke.mock.calls.filter(([cmd]) => cmd === 'play').map(([, args]) => (args as { path: string }).path);
+  const emit = (event: string, payload: unknown) => eventHandlers.get(event)!({ payload });
+  const updateProgress = vi.fn((_id: number, _time: number) => Promise.resolve());
+  let plays: { resolve: () => void; reject: (e: unknown) => void }[] = [];
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  beforeEach(async () => {
+    plays = [];
+    updateProgress.mockClear();
+    mockInvoke.mockReset();
+    mockInvoke.mockImplementation(((cmd: string) =>
+      cmd === 'play'
+        ? new Promise<void>((resolve, reject) => plays.push({ resolve, reject }))
+        : Promise.resolve([])) as never);
+    vi.mocked(useLibraryStore.getState).mockReturnValue({
+      incrementWatchCount: vi.fn(() => Promise.resolve()),
+      updateProgress,
+    } as never);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    emit('mpv://duration', 100);
+    usePlayerStore.setState({ currentVideo: a, queue: [a, b, c, d], queueIndex: 0, playbackTime: 30, duration: 100 });
+  });
+
+  it('押した時点で表示を替え、前の動画の位置を保存する', async () => {
+    const done = usePlayerStore.getState().playNext();
+    expect(usePlayerStore.getState()).toMatchObject({ currentVideo: b, queueIndex: 1, playbackTime: 0, duration: 0 });
+    expect(updateProgress).toHaveBeenCalledWith(1, 30);
+    await flush();
+    plays[0].resolve();
+    await done;
+    expect(playedPaths()).toEqual([b.path]);
+  });
+
+  it('続けて押したら押した回数だけ進み、途中の動画は mpv に送らない', async () => {
+    const first = usePlayerStore.getState().playNext();
+    await flush();
+    const second = usePlayerStore.getState().playNext();
+    const third = usePlayerStore.getState().playNext();
+    expect(usePlayerStore.getState().currentVideo).toBe(d);
+
+    plays[0].resolve();
+    await flush();
+    plays[1].resolve();
+    await Promise.all([first, second, third]);
+    expect(playedPaths()).toEqual([b.path, d.path]);
+    expect(updateProgress).toHaveBeenCalledTimes(1);
+  });
+
+  it('新しいファイルの長さが届くまで、前の動画の位置と終了を使わない', async () => {
+    const done = usePlayerStore.getState().playNext();
+    emit('mpv://playback-time', 31);
+    emit('mpv://end-file', 'eof');
+    expect(usePlayerStore.getState()).toMatchObject({ currentVideo: b, playbackTime: 0 });
+
+    emit('mpv://duration', 50);
+    emit('mpv://playback-time', 0.2);
+    expect(usePlayerStore.getState()).toMatchObject({ duration: 50, playbackTime: 0.2 });
+    await flush();
+    plays[0].resolve();
+    await done;
+  });
+
+  it('失敗したら元の動画に戻す', async () => {
+    const done = usePlayerStore.getState().playNext();
+    await flush();
+    plays[0].reject('失敗');
+    await expect(done).rejects.toBe('失敗');
+    expect(usePlayerStore.getState()).toMatchObject({ currentVideo: a, queueIndex: 0, playbackTime: 30, duration: 100 });
+  });
+
+  it('送る前に再生を終えたら、待っていた動画は再生しない', async () => {
+    const first = usePlayerStore.getState().playNext();
+    await flush();
+    const second = usePlayerStore.getState().playNext();
+    await usePlayerStore.getState().quit();
+    plays[0].resolve();
+    await Promise.all([first, second]);
+    expect(playedPaths()).toEqual([b.path]);
+    expect(usePlayerStore.getState().currentVideo).toBeNull();
+  });
+});

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { memo, useState, useEffect, useRef, useCallback } from 'react';
 import { VideoOrganizerPanel } from '../common/VideoOrganizerPanel';
 import { VolumeAdjust } from '../common/VolumeAdjust';
 import { useTranslation } from 'react-i18next';
@@ -77,7 +77,7 @@ function Section({ title, actions, children }: { title: React.ReactNode; actions
 }
 
 
-export function VideoDetailModal({ video, onClose, onViewImage }: Props) {
+export const VideoDetailModal = memo(function VideoDetailModal({ video, onClose, onViewImage }: Props) {
   const { t } = useTranslation();
   // ストアは使う値だけを購読する (丸ごとだと再生位置の更新などのたびに描き直される)
   const fetchVideos = useLibraryStore((s) => s.fetchVideos);
@@ -917,4 +917,4 @@ export function VideoDetailModal({ video, onClose, onViewImage }: Props) {
       </div>
     </>
   );
-}
+});

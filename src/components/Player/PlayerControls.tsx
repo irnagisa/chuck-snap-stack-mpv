@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { useTranslation } from "react-i18next";
 import { useShallow } from 'zustand/shallow';
 import { usePlayerStore } from '../../store/usePlayerStore';
@@ -120,7 +120,7 @@ function StartingBar({ video }: { video: Video }) {
   );
 }
 
-export function PlayerControls() {
+export const PlayerControls = memo(function PlayerControls() {
   const { t } = useTranslation();
   const {
     currentVideo, startingVideo, queue, queueIndex, isPaused, isLooping, isShuffle, isMiniPlayer,
@@ -365,4 +365,4 @@ export function PlayerControls() {
       </div>
     </div>
   );
-}
+});

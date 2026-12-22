@@ -26,6 +26,8 @@ import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { AppHeader } from "./components/AppHeader";
 import { WatchDirRemovedAlert } from "./components/WatchDirRemovedAlert";
 import { LibrarySidebar } from "./components/Library/LibrarySidebar";
+import { useLatestCallback } from "./hooks/useLatestCallback";
+import { useTransitionStore } from "./hooks/useTransitionStore";
 import { LibraryFilterBar } from "./components/Library/LibraryFilterBar";
 import { BatchActionBar } from "./components/Library/BatchActionBar";
 import { HomeView } from "./components/Home/HomeView";
@@ -95,15 +97,16 @@ function App() {
       fetchVideos: s.fetchVideos,
     })));
 
-  const currentVideo = usePlayerStore((s) => s.currentVideo);
+  // 再生中の動画・詳細の動画が替わると広い範囲を描き直すので、急がない更新にして再生バーの反応を先に出す
+  const currentVideoId = useTransitionStore(usePlayerStore, (s) => s.currentVideo?.id ?? null);
+  const detailVideo = useTransitionStore(useModalStore, (s) => s.detailVideo);
   const playWithQueue = usePlayerStore((s) => s.playWithQueue);
 
-  const { openBulkModal, openAddToPlaylist, openDetailVideo, detailVideo, closeDetailVideo, closeAll } =
+  const { openBulkModal, openAddToPlaylist, openDetailVideo, closeDetailVideo, closeAll } =
     useModalStore(useShallow((s) => ({
       openBulkModal: s.openBulkModal,
       openAddToPlaylist: s.openAddToPlaylist,
       openDetailVideo: s.openDetailVideo,
-      detailVideo: s.detailVideo,
       closeDetailVideo: s.closeDetailVideo,
       closeAll: s.closeAll,
     })));
@@ -153,13 +156,15 @@ function App() {
   useEffect(() => { initDb(); }, []);
 
   // 再生中の動画が変わったら詳細パネルも追従
+  const syncDetailToCurrent = useCallback(() => {
+    const { currentVideo } = usePlayerStore.getState();
+    const { detailVideo: shown } = useModalStore.getState();
+    if (currentVideo && shown && shown.id !== currentVideo.id) openDetailVideo(currentVideo);
+  }, [openDetailVideo]);
   useEffect(() => {
-    if (!currentVideo) return;
-    if (useModalStore.getState().detailVideo) {
-      openDetailVideo(currentVideo);
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentVideo?.id]);
+    // ミニプレイヤーの間は見えないので作り直さず、戻ったときに合わせる
+    if (currentVideoId !== null && !usePlayerStore.getState().isMiniPlayer) syncDetailToCurrent();
+  }, [currentVideoId, syncDetailToCurrent]);
 
   // 指定の動画が載っているページへ移ってスクロールする (今のページにあればスクロールだけ)
   const revealVideo = (targetId: number, scrollDelay = 80) => {
@@ -200,6 +205,7 @@ function App() {
 
   // ミニプレイヤーから戻ったら、最後に再生していた動画のページ・位置に合わせる
   const handleReturnFromMini = () => {
+    syncDetailToCurrent();
     const targetId = usePlayerStore.getState().currentVideo?.id;
     if (targetId != null) revealVideo(targetId);
   };
@@ -231,6 +237,14 @@ function App() {
     }
     setPendingImport({ path: selected, fileCount: previewResult.files.length, useDirAsCategory });
   };
+
+  // memo した子に渡すので参照を変えない
+  const pickDir = useLatestCallback(handlePickDir);
+  const handleSearchClear = useCallback(() => setSearchInput(""), []);
+  const handleCloseDetail = useCallback(() => {
+    closeDetailVideo();
+    fetchVideos();
+  }, [closeDetailVideo, fetchVideos]);
 
   const handleSetPage = (page: number) => {
     setSelectedVideoIds(new Set());
@@ -365,8 +379,8 @@ function App() {
             onMainViewChange={setMainView}
             onSearchChange={setSearchInput}
             onSearchCompositionChange={setSearchComposing}
-            onSearchClear={() => setSearchInput("")}
-            onPickDir={handlePickDir}
+            onSearchClear={handleSearchClear}
+            onPickDir={pickDir}
             onUseDirAsCategoryChange={setUseDirAsCategory}
           />
 
@@ -393,7 +407,7 @@ function App() {
                       <VideoDetailModal
                         key={detailVideo.id}
                         video={detailVideo}
-                        onClose={() => { closeDetailVideo(); fetchVideos(); }}
+                        onClose={handleCloseDetail}
                         onViewImage={setViewingImage}
                       />
                     ) : (
@@ -432,7 +446,7 @@ function App() {
                                 ref={libraryRef}
                                 videos={videos}
                                 emptyState={libraryEmptyState}
-                                currentVideoId={currentVideo?.id ?? null}
+                                currentVideoId={currentVideoId}
                                 detailVideoId={detailVideo?.id ?? null}
                                 scrollResetKey={scrollResetKey}
                                 onPlay={handlePlay}
@@ -449,7 +463,7 @@ function App() {
                                 ref={libraryRef}
                                 videos={videos}
                                 emptyState={libraryEmptyState}
-                                currentVideoId={currentVideo?.id ?? null}
+                                currentVideoId={currentVideoId}
                                 detailVideoId={detailVideo?.id ?? null}
                                 scrollResetKey={scrollResetKey}
                                 onPlay={handlePlay}
