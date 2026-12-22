@@ -26,6 +26,7 @@ import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { AppHeader } from "./components/AppHeader";
 import { WatchDirRemovedAlert } from "./components/WatchDirRemovedAlert";
 import { LibrarySidebar } from "./components/Library/LibrarySidebar";
+import { KeptView } from "./components/Layout/KeptView";
 import { useLatestCallback } from "./hooks/useLatestCallback";
 import { useTransitionStore } from "./hooks/useTransitionStore";
 import { LibraryFilterBar } from "./components/Library/LibraryFilterBar";
@@ -388,9 +389,9 @@ function App() {
 
           {/* ボディ */}
           <div className={styles.body}>
-            {/* ビュー切替: key が変わるたびに新しいビューをフェードインさせる */}
-            <motion.div key={mainView} className={styles.fill} {...viewEnter}>
-              {mainView === "home" ? (
+            {/* ホームは開くたびに読み直すので作り直す。ライブラリは作り直すと重いので隠しておく */}
+            {mainView === "home" && (
+              <motion.div className={styles.fill} {...viewEnter}>
                 <ErrorBoundary>
                   <HomeView
                     onShowNew={handleHomeShowNew}
@@ -398,99 +399,100 @@ function App() {
                     onOpenFolder={handleHomeOpenFolder}
                   />
                 </ErrorBoundary>
-              ) : (
-                <ThreePaneLayout
-                  sidebar={isDbReady ? <LibrarySidebar /> : null}
-                  detailKey={detailVideo?.id ?? "empty"}
-                  detail={
-                    detailVideo ? (
-                      <VideoDetailModal
-                        key={detailVideo.id}
-                        video={detailVideo}
-                        onClose={handleCloseDetail}
-                        onViewImage={setViewingImage}
-                      />
-                    ) : (
-                      <DetailPlaceholder />
-                    )
-                  }
-                >
-                  {!isDbReady && !dbError && (
-                    <p className={styles.status}>{t("app.dbInitializing")}</p>
-                  )}
-                  {dbError && (
-                    <p className={styles.status} data-tone="error">
-                      {t("app.dbError", { error: dbError })}
-                    </p>
-                  )}
+              </motion.div>
+            )}
+            <KeptView active={mainView === "library"}>
+              <ThreePaneLayout
+                sidebar={isDbReady ? <LibrarySidebar /> : null}
+                detailKey={detailVideo?.id ?? "empty"}
+                detail={
+                  detailVideo ? (
+                    <VideoDetailModal
+                      key={detailVideo.id}
+                      video={detailVideo}
+                      onClose={handleCloseDetail}
+                      onViewImage={setViewingImage}
+                    />
+                  ) : (
+                    <DetailPlaceholder />
+                  )
+                }
+              >
+                {!isDbReady && !dbError && (
+                  <p className={styles.status}>{t("app.dbInitializing")}</p>
+                )}
+                {dbError && (
+                  <p className={styles.status} data-tone="error">
+                    {t("app.dbError", { error: dbError })}
+                  </p>
+                )}
 
-                  {isDbReady && (
-                    <ErrorBoundary>
-                      <div className={styles.libraryColumn}>
-                        <LibraryFilterBar />
+                {isDbReady && (
+                  <ErrorBoundary>
+                    <div className={styles.libraryColumn}>
+                      <LibraryFilterBar />
 
-                        <Collapse show={selectedVideoIds.size > 0} data={selectedVideoIds}>
-                          {(ids) => (
-                            <BatchActionBar
-                              selectedVideoIds={ids}
-                              isThumbnailGenerating={isThumbnailGenerating}
-                              onClearSelection={() => setSelectedVideoIds(new Set())}
+                      <Collapse show={selectedVideoIds.size > 0} data={selectedVideoIds}>
+                        {(ids) => (
+                          <BatchActionBar
+                            selectedVideoIds={ids}
+                            isThumbnailGenerating={isThumbnailGenerating}
+                            onClearSelection={() => setSelectedVideoIds(new Set())}
+                          />
+                        )}
+                      </Collapse>
+
+                      <div className={styles.libraryView}>
+                        <motion.div key={viewMode} className={styles.viewSwap} {...viewEnter}>
+                          {viewMode === "list" ? (
+                            <LibraryList
+                              ref={libraryRef}
+                              videos={videos}
+                              emptyState={libraryEmptyState}
+                              currentVideoId={currentVideoId}
+                              detailVideoId={detailVideo?.id ?? null}
+                              scrollResetKey={scrollResetKey}
+                              onPlay={handlePlay}
+                              onShowDetail={openDetailVideo}
+                              onAddToPlaylist={openAddToPlaylist}
+                              onSetTag={handleContextSetTag}
+                              onSetCategory={handleContextSetCategory}
+                              onMoveDir={handleContextMoveDir}
+                              selectedIds={selectedVideoIds}
+                              onSelectionChange={setSelectedVideoIds}
+                            />
+                          ) : (
+                            <LibraryGrid
+                              ref={libraryRef}
+                              videos={videos}
+                              emptyState={libraryEmptyState}
+                              currentVideoId={currentVideoId}
+                              detailVideoId={detailVideo?.id ?? null}
+                              scrollResetKey={scrollResetKey}
+                              onPlay={handlePlay}
+                              onShowDetail={openDetailVideo}
+                              onAddToPlaylist={openAddToPlaylist}
+                              onSetTag={handleContextSetTag}
+                              onSetCategory={handleContextSetCategory}
+                              onMoveDir={handleContextMoveDir}
+                              selectedIds={selectedVideoIds}
+                              onSelectionChange={setSelectedVideoIds}
                             />
                           )}
-                        </Collapse>
-
-                        <div className={styles.libraryView}>
-                          <motion.div key={viewMode} className={styles.viewSwap} {...viewEnter}>
-                            {viewMode === "list" ? (
-                              <LibraryList
-                                ref={libraryRef}
-                                videos={videos}
-                                emptyState={libraryEmptyState}
-                                currentVideoId={currentVideoId}
-                                detailVideoId={detailVideo?.id ?? null}
-                                scrollResetKey={scrollResetKey}
-                                onPlay={handlePlay}
-                                onShowDetail={openDetailVideo}
-                                onAddToPlaylist={openAddToPlaylist}
-                                onSetTag={handleContextSetTag}
-                                onSetCategory={handleContextSetCategory}
-                                onMoveDir={handleContextMoveDir}
-                                selectedIds={selectedVideoIds}
-                                onSelectionChange={setSelectedVideoIds}
-                              />
-                            ) : (
-                              <LibraryGrid
-                                ref={libraryRef}
-                                videos={videos}
-                                emptyState={libraryEmptyState}
-                                currentVideoId={currentVideoId}
-                                detailVideoId={detailVideo?.id ?? null}
-                                scrollResetKey={scrollResetKey}
-                                onPlay={handlePlay}
-                                onShowDetail={openDetailVideo}
-                                onAddToPlaylist={openAddToPlaylist}
-                                onSetTag={handleContextSetTag}
-                                onSetCategory={handleContextSetCategory}
-                                onMoveDir={handleContextMoveDir}
-                                selectedIds={selectedVideoIds}
-                                onSelectionChange={setSelectedVideoIds}
-                              />
-                            )}
-                          </motion.div>
-                        </div>
-
-                        <Pagination
-                          currentPage={currentPage}
-                          totalPages={totalPages}
-                          totalCount={totalCount}
-                          onPageChange={handleSetPage}
-                        />
+                        </motion.div>
                       </div>
-                    </ErrorBoundary>
-                  )}
-                </ThreePaneLayout>
-              )}
-            </motion.div>
+
+                      <Pagination
+                        currentPage={currentPage}
+                        totalPages={totalPages}
+                        totalCount={totalCount}
+                        onPageChange={handleSetPage}
+                      />
+                    </div>
+                  </ErrorBoundary>
+                )}
+              </ThreePaneLayout>
+            </KeptView>
           </div>
 
           <PlayerControls />

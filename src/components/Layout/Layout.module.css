@@ -23,17 +23,21 @@
     min-height: 0;
   }
 
-  /* ミニプレイヤーの間、元の大きさのまま隠しておく通常の画面 (大きさは MiniPlayerSwitch が指定) */
+  /* 作り直さずに隠しておく画面。大きさは親いっぱい (ミニプレイヤーの間の通常の画面は MiniPlayerSwitch が元の大きさを指定) */
   .parked {
     position: absolute;
     top: 0;
     left: 0;
     flex: none;
+    width: 100%;
+    height: 100%;
     content-visibility: hidden;
     pointer-events: none;
   }
 
   .body {
+    /* 隠したライブラリ (.parked) の大きさの基準 */
+    position: relative;
     display: flex;
     flex: 1;
     min-height: 0;
