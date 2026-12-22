@@ -53,4 +53,19 @@ describe('useKeyboardShortcuts', () => {
     expect(invoke).not.toHaveBeenCalled();
     input.remove();
   });
+
+  it('ダイアログが閉じるのに使った Esc では、ほかの画面を閉じない', () => {
+    unmount();
+    const onEscape = vi.fn();
+    ({ unmount } = renderHook(() => useKeyboardShortcuts({ onEscape })));
+
+    const handledByDialog = (e: Event) => e.preventDefault();
+    document.addEventListener('keydown', handledByDialog, { capture: true });
+    press({ key: 'Escape' }, document.body);
+    document.removeEventListener('keydown', handledByDialog, { capture: true });
+    expect(onEscape).not.toHaveBeenCalled();
+
+    press({ key: 'Escape' }, document.body);
+    expect(onEscape).toHaveBeenCalledTimes(1);
+  });
 });
