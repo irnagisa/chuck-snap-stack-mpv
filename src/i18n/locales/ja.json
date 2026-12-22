@@ -874,6 +874,7 @@
     "probeCheck": "映像の情報を調べる",
     "convertAv1": "変換して縮める",
     "dupLoading": "重複を探しています...",
+    "dupStale": "前回の結果を表示しています。いまの状態を確認しています...",
     "dupSummary": "{{groups}} グループ · 空けられる容量 {{size}}",
     "dupShowing": "空く容量の多い順に {{shown}} グループを表示しています",
     "dupExact": "中身が同じ",

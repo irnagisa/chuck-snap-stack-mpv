@@ -46,6 +46,7 @@ pub fn run() {
         .manage(TranscodeState::new())
         .manage(commands::ytdlp::YtdlpState::new())
         .manage(MiniPlayerWindowState::new())
+        .manage(commands::storage_duplicates::DuplicateScanState::default())
         .invoke_handler(tauri::generate_handler![
             commands::library::scan::scan_directory,
             commands::library::thumbnails::generate_thumbnail,
@@ -146,6 +147,7 @@ pub fn run() {
             commands::storage_leftovers::get_leftover_files,
             commands::storage_leftovers::delete_leftover_files,
             commands::storage_duplicates::get_duplicate_groups,
+            commands::storage_duplicates::cancel_duplicate_scan,
             // db_export
             commands::db_export::db_export_backup,
             commands::db_export::db_import_backup,

@@ -29,4 +29,5 @@ export function writeStorageCache<T>(key: string, data: T): void {
 }
 
 export const OVERVIEW_CACHE_KEY = "storage.overview";
+export const DUPLICATES_CACHE_KEY = "storage.duplicates";
 export const LEFTOVERS_CACHE_KEY = "storage.leftovers";

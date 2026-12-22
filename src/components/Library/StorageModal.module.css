@@ -326,6 +326,11 @@
 
 /* ---- 重複・ゴミ箱・残りファイル (StorageDuplicates / Storage*Panel) ---- */
 @layer ui {
+  /* 数百行並ぶので、画面の外の行は描かない */
+  .candidateRow {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 4rem;
+  }
   .dupList {
     display: flex;
     flex-direction: column;
