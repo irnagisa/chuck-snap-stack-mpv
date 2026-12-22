@@ -120,3 +120,40 @@
 
   ---
   どの改善・機能から着手しますか？実装難易度を見て優先度を一緒に絞り込むこともできます。
+
+---
+
+## 修正候補 (2026-12-22 確認、v1.1.0 / bdd3479 時点、未着手)
+
+### 優先 (タグ・評価の消失やパスの書き換えにつながる)
+
+- [ ] **一括リネームに失敗すると、別の動画の登録が消える** (`BulkRenameModal.tsx:140`、`db_videos/relocate.rs:23`)
+  - `a.mp4` を既にある `b.mp4` に変えようとすると、DB の先行更新 (`move_video_path` → `remove_conflicting_videos`) で `b` の項目が消え、その後のファイルの変更が失敗する。`a` は戻るが `b` のタグ・評価は戻らない
+  - 画面の重複チェック (`conflictNames`) は選んだ動画どうししか見ていない
+  - 確認: SQL の流れをメモリ上の DB で再現
+- [ ] **カテゴリの名前変更・削除で、無関係な動画のパスまで書き換わる** (`db_tags.rs:527`、`db_tags.rs:728`)
+  - `LIKE` のエスケープ漏れ。`A_B` を `New` に変えると `AxB` の中の動画も `New` の下になる。`escape_like_dir` + `ESCAPE '!'` で直せる
+  - `use_dir_as_category = 1` の監視フォルダがあるときだけ起きる
+  - 確認: 名前変更の SQL をメモリ上の DB で再現
+- [ ] **バックアップを新しい環境に復元できないことがある** (`db_export.rs` の `db_import_backup`)
+  - `tag_categories` を復元していないので、カテゴリ付きのタグがあると外部キーエラーで全体が失敗する。親カテゴリの id が子より大きいときも同じ
+  - `settings`・`watch_dirs`・タグの `icon`・`last_viewed_at` は書き出しているのに復元していない
+  - `exported_at` の日付が `2024-01-01` 固定 (`chrono_or_fallback`)
+  - 確認: 外部キーエラーは実際のスキーマで再現
+
+### 次点
+
+- [ ] **yt-dlp の進捗が動かない** (`ytdlp.rs` の `download_with_ytdlp`)
+  - `--print` を付けると進捗表示が止まる。`--progress` を付けると stdout に出るが、コードは stderr を読んでいる。stdout を読むようにし、ファイルパスの行と分ける
+  - 確認: yt-dlp 2026.07.04 で実際に確認
+- [ ] **大文字・小文字だけのリネームができない** (`library/files.rs` の `rename_video_file`)
+  - 大文字・小文字を区別しないディスクでは `create_new` が元のファイル自身とぶつかり「同名のファイルがすでに存在します」になる
+  - 確認: 同じ条件のファイル作成が失敗することを macOS で確認
+- [ ] **ダウンロード URL の検証に抜け道がある** (`utils.rs` の `validate_download_url`)
+  - リダイレクト先を検証していない。`http://127.0.0.1?x` のような形も通る
+  - 確認: コードを読んだだけ (未再現)
+
+### 小さなもの
+
+- [ ] 登録済みのリンクを追加し直すと `db_add_link_asset` が別の項目の id を返す (`INSERT OR IGNORE` で無視されても `last_insert_rowid()` は 0 にならない)。今は画面側で id を使っていないので実害なし
+- [ ] フロントエンドから呼ばれていないようなコマンド: `get_playback_time`、`db_get_videos_for_paths`、`db_group_get`
