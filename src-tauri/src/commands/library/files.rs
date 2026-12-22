@@ -288,9 +288,21 @@ pub async fn delete_multiple_video_files(
     Ok(results)
 }
 
-/// 動画ファイルを OS のゴミ箱に移動する。
-/// macOS では NSFileManager.trashItemAtURL を使用し、外部ストレージでは
-/// ボリューム直下の /.Trashes/<uid>/ に移動するため、クロスデバイスでも安全。
+/// OS のゴミ箱へ移動する。
+/// macOS では NSFileManager を使う。trash クレートの既定 (Finder 経由) はオートメーション権限が要り、
+/// 外付けドライブでは失敗する。NSFileManager は外付けならボリューム直下の `.Trashes/<uid>/` へ移す
+pub(crate) fn move_to_os_trash(path: &Path) -> Result<(), String> {
+    #[allow(unused_mut)]
+    let mut ctx = trash::TrashContext::default();
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    ctx.delete(path).map_err(|e| e.to_string())
+}
+
+/// 動画ファイルを OS のゴミ箱に移動する (`move_to_os_trash`)。
 /// ライブラリに登録されていないパスへの操作を防ぐため、DB に存在することを事前に確認する。
 #[tauri::command]
 pub async fn trash_video_file(
@@ -310,7 +322,7 @@ pub async fn trash_video_file(
         }
     }
     tokio::task::spawn_blocking(move || {
-        trash::delete(&path).map_err(|e| format!("ゴミ箱への移動に失敗しました: {e}"))
+        move_to_os_trash(Path::new(&path)).map_err(|e| format!("ゴミ箱への移動に失敗しました: {e}"))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -357,8 +369,13 @@ pub async fn trash_multiple_video_files(
                 if validate_media_path(&path).is_err() || !registered.contains(&path) {
                     return (path, false);
                 }
-                let ok = trash::delete(&path).is_ok();
-                (path, ok)
+                match move_to_os_trash(Path::new(&path)) {
+                    Ok(()) => (path, true),
+                    Err(e) => {
+                        log::warn!("[trash_multiple_video_files] ゴミ箱へ移せませんでした: {path}: {e}");
+                        (path, false)
+                    }
+                }
             })
             .collect::<Vec<_>>()
     })
