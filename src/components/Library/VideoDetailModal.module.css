@@ -228,16 +228,6 @@
     align-items: center;
     gap: var(--space-2);
   }
-  .wrap {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-1);
-  }
-  .stackTight {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1-5);
-  }
   .secondsInput {
     width: 5rem;
   }
@@ -251,23 +241,6 @@
     color: var(--color-fg-subtle);
     font-size: 0.6875rem;
     font-variant-numeric: tabular-nums;
-  }
-  .center {
-    text-align: center;
-  }
-  .error {
-    margin: 0;
-    color: var(--color-danger-fg);
-    font-size: var(--text-xs);
-  }
-  .warning {
-    margin: 0;
-    padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-lg);
-    background: oklch(76.9% 0.188 70.08 / 0.14);
-    color: light-dark(oklch(55.5% 0.163 48.998), var(--palette-amber-400));
-    font-size: var(--text-xs);
-    line-height: var(--leading-normal);
   }
   .ellipsis {
     flex: 1;
@@ -315,13 +288,6 @@
     gap: var(--space-2);
     padding: var(--space-3) 0;
     text-align: center;
-  }
-
-  /* ---- AI タグ ---- */
-  .score {
-    color: var(--color-fg-subtle);
-    font-size: var(--text-xs);
-    font-variant-numeric: tabular-nums;
   }
 
   /* ---- 字幕・類似動画の一覧 ---- */

@@ -14,7 +14,6 @@ import styles from "./StorageModal.module.css";
 const KIND_LABEL: Record<LeftoverKind, string> = {
   download: "storage.leftoverKindDownload",
   transcode: "storage.leftoverKindTranscode",
-  aiDownload: "storage.leftoverKindAiDownload",
 };
 
 function errorText(e: unknown): string {
