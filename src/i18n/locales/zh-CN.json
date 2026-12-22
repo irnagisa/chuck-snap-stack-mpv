@@ -874,6 +874,7 @@
     "probeCheck": "读取视频信息",
     "convertAv1": "转换以缩小",
     "dupLoading": "正在查找重复文件...",
+    "dupStale": "正在显示上次的结果，并重新检查...",
     "dupSummary": "{{groups}} 组 · 可释放 {{size}}",
     "dupShowing": "按可释放空间从多到少显示 {{shown}} 组",
     "dupExact": "内容相同",

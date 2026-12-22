@@ -1,12 +1,15 @@
-import type { ReactNode } from "react";
+import { memo } from "react";
 import { useTranslation } from "react-i18next";
 import { Play, Star, ZoomIn } from "lucide-react";
 import { formatFileSize, parseSqliteDate } from "../../utils/time";
 import { Checkbox } from "../ui";
 import { ThumbImage } from "./MediaThumb";
-import type { CleanupItem } from "./storageTypes";
+import { bitrateKbps, roundedSavingPercent, type CleanupItem } from "./storageTypes";
 import modal from "./LibraryModal.module.css";
 import styles from "./StorageModal.module.css";
+
+/** 減る割合の見積もりがこれ未満なら「あまり減らない」と出す (変換後に破棄される基準と同じ 15%) */
+const LOW_SAVING_RATIO = 0.15;
 
 function fileName(path: string): string {
   return path.split("/").pop() ?? path;
@@ -21,24 +24,68 @@ interface Props {
   checked: boolean;
   onToggle: (id: number, on: boolean) => void;
   disabled?: boolean;
-  /** 名前の横に出すバッジ (重複の「残す」など) */
-  badge?: ReactNode;
-  /** 日付の後ろに足す情報 (ビットレートなど) */
-  extraMeta?: ReactNode;
+  /** 重複のグループで残すもの */
+  keep?: boolean;
+  /** 日付の後ろに足す情報 (saving: ビットレートと減る割合、silent: 無音のトラック) */
+  detail?: "saving" | "silent";
   /** 渡すと、サムネイルを押して実際のファイルを確認できる */
   onPreview?: (item: CleanupItem) => void;
   /** チェックボックスの説明 (選べない理由など) */
   checkboxTitle?: string;
 }
 
-/** 整理候補の 1 行 (選んでゴミ箱へ移動する) */
-export function StorageCandidateRow({ item, checked, onToggle, disabled, badge, extraMeta, onPreview, checkboxTitle }: Props) {
+function SavingDetail({ item }: { item: CleanupItem }) {
+  const { t } = useTranslation();
+  const kbps = bitrateKbps(item);
+  const ratio = item.savingRatio;
+  return (
+    <>
+      {kbps != null && <span>· {t("storage.bitrate", { mbps: (kbps / 1000).toFixed(1) })}</span>}
+      {ratio != null && (
+        <span className={ratio >= LOW_SAVING_RATIO ? styles.savingHigh : undefined}>
+          ·{" "}
+          {ratio >= LOW_SAVING_RATIO
+            ? t("storage.savingEstimate", { percent: roundedSavingPercent(ratio) })
+            : t("storage.savingLow")}
+        </span>
+      )}
+    </>
+  );
+}
+
+function SilentDetail({ item }: { item: CleanupItem }) {
+  const { t } = useTranslation();
+  const count = item.silentStreams?.length ?? 0;
+  if (count === 0) return null;
+  return (
+    <span>
+      · {t("storage.silentTracks", { count })}
+      {item.silentSampled && <> ({t("storage.silentSampled")})</>}
+      {(item.silentBytes ?? 0) > 0 && <> · {t("storage.silentFreed", { size: formatFileSize(item.silentBytes ?? 0) })}</>}
+    </span>
+  );
+}
+
+/**
+ * 整理候補の 1 行 (選んでゴミ箱へ移動する)。
+ * 数百行並ぶので、1 行の選択でほかの行を描き直さないようメモ化する (渡す関数は毎回同じものにする)
+ */
+export const StorageCandidateRow = memo(function StorageCandidateRow({
+  item,
+  checked,
+  onToggle,
+  disabled,
+  keep,
+  detail,
+  onPreview,
+  checkboxTitle,
+}: Props) {
   const { t } = useTranslation();
   const name = item.title ?? fileName(item.path);
   const seen = formatDate(item.lastSeenAt);
   const added = formatDate(item.createdAt);
   return (
-    <label className={modal.panelRow} data-selected={checked || undefined} data-tone="danger">
+    <label className={`${modal.panelRow} ${styles.candidateRow}`} data-selected={checked || undefined} data-tone="danger">
       <Checkbox
         checked={checked}
         onCheckedChange={(v) => onToggle(item.id, v === true)}
@@ -74,11 +121,17 @@ export function StorageCandidateRow({ item, checked, onToggle, disabled, badge, 
             </span>
           )}
           {seen ? t("storage.lastSeen", { date: seen }) : added && t("storage.addedAt", { date: added })}
-          {extraMeta}
+          {detail === "saving" && <SavingDetail item={item} />}
+          {detail === "silent" && <SilentDetail item={item} />}
         </span>
       </span>
-      {badge}
+      {item.cloneGroup != null && (
+        <span className={modal.badge} data-tone="warning" title={t("storage.dupCloneHint")}>
+          {t("storage.dupClone", { n: item.cloneGroup + 1 })}
+        </span>
+      )}
+      {keep && <span className={modal.badge}>{t("storage.dupKeep")}</span>}
       <span className={styles.size}>{formatFileSize(item.fileSize)}</span>
     </label>
   );
-}
+});

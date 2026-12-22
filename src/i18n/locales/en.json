@@ -874,6 +874,7 @@
     "probeCheck": "Read video info",
     "convertAv1": "Convert to shrink",
     "dupLoading": "Looking for duplicates...",
+    "dupStale": "Showing the previous results while checking again...",
     "dupSummary": "{{groups}} groups · {{size}} can be freed",
     "dupShowing": "Showing the {{shown}} groups that free the most space",
     "dupExact": "Identical",

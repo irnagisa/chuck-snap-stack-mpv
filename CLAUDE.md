@@ -442,6 +442,7 @@ unlisten();
 - サムネイルは WebP 形式で生成 (ffmpeg 使用、`webp_thumb::ffmpeg_to_webp` を通す)。WebP の書き出しには libwebp 入りの ffmpeg が要るが、Homebrew の `ffmpeg` など libwebp なしの配布もあるため、書けない ffmpeg では PNG で取り出して `webp` クレートで非可逆 WebP にする。フロントエンドへは asset プロトコルで渡す
 - 動画のサムネイルは速さのため、決まった位置以降の最初のキーフレームから作る (`-skip_frame nokey`)。同じ内容でも変換すると別の場面になりうるので、動画の pHash はサムネイルから計算せず、決まった位置 (`thumbnails::representative_seek`) ちょうどのフレームを取り出して計算する
 - 重複の検出は整理画面の「重複」だけ (`get_duplicate_groups`、中身の一致 + pHash)。ヘッダーの重複ボタンも `openDuplicates` で同じ画面を開く。サムネイルを押すと `DuplicatePreviewDialog` で実際のファイルを見られる。1 本に似た動画を探すのは詳細画面の `db_find_similar_to_video`。pHash は `db_compute_video_phash` で `media_phash` に保存
+- 重複の確認は呼ぶたびに増える `scanId` を渡し (`duplicateScan.ts`)、新しい確認を始める・`cancel_duplicate_scan` を呼ぶと古いほうが途中で止まる。整理画面の一覧の行 (`StorageCandidateRow`) は数百行並ぶのでメモ化してある。渡す関数は `useCallback` で固定し、JSX を props で渡さない。件数の多い処理の進み具合は `throttleProgress` で間引く
 - 計算し直せる解析結果のキャッシュを新しく持つときは、`videos` に列を足さず別テーブル (`media_probe` / `media_phash` のように video_id を主キー・ON DELETE CASCADE) にする
 - スキーマは `db/schema.rs` の `TABLES` / `INDEXES` が今の版のすべて。版は `PRAGMA user_version` (`SCHEMA_VERSION`) で持ち、変えるときは版を上げて `db/migrations.rs` の `migrate` に前の版からの書き換えを足す
 - 動画を消すときは `db_videos::delete_videos` (`db_videos/add_remove.rs`) (タグ付け・プレイリスト・キャッシュは CASCADE で消える。手で消さない)。複数の文を書くときは `conn.unchecked_transaction()` でトランザクションにする (`BEGIN` を手で書かない)

@@ -1036,16 +1036,22 @@ fn by_av1_saving(
 /// `dir` を渡すとそのフォルダ (サブフォルダも含む) の中のファイルだけにする
 #[tauri::command]
 pub async fn get_cleanup_candidates(
-    state: State<'_, DbState>,
+    app: AppHandle,
     kind: String,
     limit: i64,
     dir: Option<String>,
 ) -> Result<CleanupCandidates, String> {
-    if let Err(e) = super::db_videos::fill_missing_file_sizes(&state) {
-        log::warn!("[storage] file_size の取得に失敗しました: {e}");
-    }
-    let conn = state.conn_read()?;
-    query_candidates(&conn, &kind, limit, dir.as_deref())
+    // サイズの分からないファイルを調べる間、ほかのコマンドを待たせないよう別スレッドで行う
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<DbState>();
+        if let Err(e) = super::db_videos::fill_missing_file_sizes(&state) {
+            log::warn!("[storage] file_size の取得に失敗しました: {e}");
+        }
+        let conn = state.conn_read()?;
+        query_candidates(&conn, &kind, limit, dir.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
