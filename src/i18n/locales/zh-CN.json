@@ -592,7 +592,10 @@
     "redetect": "重新检测",
     "close": "关闭",
     "removeSelected": "从媒体库移除选中的 {{count}} 个",
-    "processing": "处理中..."
+    "processing": "处理中...",
+    "confirmTitle": "要从媒体库移除选中的 {{count}} 个吗？",
+    "confirmDescription": "标签、评分和播放位置等也会被删除，且无法恢复。文件本身不会被删除。如果只是断开了外接硬盘，重新连接即可照常使用，无需移除。",
+    "confirmRemove": "移除"
   },
   "transcode": {
     "title": "转换以节省空间",

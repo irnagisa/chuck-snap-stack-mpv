@@ -592,7 +592,10 @@
     "redetect": "再検出",
     "close": "閉じる",
     "removeSelected": "選択した {{count}} 件をライブラリから除外",
-    "processing": "処理中..."
+    "processing": "処理中...",
+    "confirmTitle": "選択した {{count}} 件をライブラリから除外しますか？",
+    "confirmDescription": "タグ・評価・再生位置なども消え、元に戻せません。ファイルそのものは削除しません。外付けドライブを外しているだけなら、つなぎ直せば除外しなくても元どおり使えます。",
+    "confirmRemove": "除外する"
   },
   "transcode": {
     "title": "変換して容量を減らす",
