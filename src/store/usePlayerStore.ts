@@ -57,7 +57,7 @@ interface PlayerActions {
   pauseResume: () => Promise<void>;
   seekTo: (seconds: number) => Promise<void>;
   toggleLoop: () => Promise<void>;
-  toggleShuffle: () => Promise<void>;
+  toggleShuffle: () => void;
   toggleMiniPlayer: () => void;
   setMiniPlayerSize: (size: MiniPlayerSize) => void;
   playShuffleAll: () => Promise<void>;
@@ -72,6 +72,16 @@ interface PlayerActions {
   /** ライブラリから消した動画をキューから外す。再生中のものなら次へ進み、次がなければ再生を終える */
   dropRemovedVideo: (videoId: number) => Promise<void>;
   patchVideoFields: (videoId: number, updates: Partial<Video>) => void;
+}
+
+/** `current` を先頭に残し、ほかの動画を並べ替えたキューを作る */
+function shuffleKeepingFirst(current: Video, videos: Video[]): Video[] {
+  const rest = videos.filter((v) => v.id !== current.id);
+  for (let i = rest.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [rest[i], rest[j]] = [rest[j], rest[i]];
+  }
+  return [current, ...rest];
 }
 
 // モジュールレベルで一度だけリスナーを登録する
@@ -155,6 +165,13 @@ function initListeners(
     set({ isPaused: e.payload });
   });
 
+  // mpv のウィンドウのキーでループを切り替えたときも表示を合わせる。
+  // 再生が始まるまでに届くのは起動時の値なので使わない (待っている間に変えた設定を戻してしまう)
+  safeListen<boolean>('mpv://loop', (e) => {
+    if (!get().currentVideo) return;
+    set({ isLooping: e.payload });
+  });
+
   safeListen<number>('mpv://duration', (e) => {
     ignorePreviousFileUntil = 0;
     set({ duration: e.payload });
@@ -206,14 +223,18 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
   // currentVideo は「再生中」の印として進捗の保存などに使われるので、再生が始まるまで入れない
   const invokePlay = async (video: Video) => {
     if (!get().currentVideo) set({ startingVideo: video });
+    const looping = get().isLooping;
     try {
-      await invoke('play', { path: video.path, videoId: video.id });
+      await invoke('play', { path: video.path, videoId: video.id, looping });
     } catch (e) {
       console.error('play failed:', e);
       // 待っている間に別の動画を始めていたら、そちらの表示は消さない
       if (get().startingVideo === video) set({ startingVideo: null });
       throw e;
     }
+    // 起動を待っている間に変えたループの設定は届いていないので送り直す
+    const latest = get().isLooping;
+    if (latest !== looping) await invoke('set_loop', { enabled: latest }).catch(() => {});
   };
 
   /** 再生位置を裏で保存する (書き込みの順番待ちで再生の操作を遅らせない) */
@@ -256,9 +277,13 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
     } catch (e) {
       if (seq === switchSeq) {
         ignorePreviousFileUntil = 0;
+        // 待っている間にシャッフルなどでキューが並び替わっていたら、位置を探し直す
+        const { queue } = get();
         set({
           currentVideo: prev.currentVideo,
-          queueIndex: prev.queueIndex,
+          queueIndex: queue === prev.queue
+            ? prev.queueIndex
+            : queue.findIndex((v) => v.id === prev.currentVideo?.id),
           isPaused: prev.isPaused,
           playbackTime: prev.playbackTime,
           duration: prev.duration,
@@ -297,20 +322,17 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
     play: async (video: Video) => {
       switchSeq++;
       ignorePreviousFileUntil = 0;
-      const { isLooping } = get();
       // duration/playbackTime は invokePlay の前にリセットする。
       // await 中に mpv から duration イベントが届く場合があり、後でリセットすると上書きしてしまう。
       set({ playbackTime: 0, duration: 0, abLoopA: null, abLoopB: null, chapters: [] });
       await invokePlay(video);
-      if (isLooping) {
-        try { await invoke('set_loop', { enabled: true }); } catch { /* mpv not ready */ }
-      }
       set({
         currentVideo: video,
         startingVideo: null,
         isPaused: false,
         queue: [],
         queueIndex: -1,
+        originalQueue: [],
       });
       useLibraryStore.getState().incrementWatchCount(video.id).catch(() => {});
       invoke<Chapter[]>('get_chapters', { videoPath: video.path })
@@ -324,43 +346,26 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
       // 画像は mpv 非対応のためキューから除外する
       const playable = videos.filter((v) => v.media_type !== 'image');
       if (playable.length === 0) return;
-      const { isShuffle, isLooping } = get();
 
       // startIndex が指す動画を playable 内で再探索する
       const targetId = videos[Math.max(0, Math.min(startIndex, videos.length - 1))]?.id;
-      const playableIdx = targetId != null ? playable.findIndex((v) => v.id === targetId) : -1;
-
-      let queue = [...playable];
-      let idx = Math.max(0, playableIdx >= 0 ? playableIdx : 0);
-      let originalQueue: Video[] = [];
-
-      if (isShuffle && videos.length > 1) {
-        const current = queue[idx];
-        const rest = queue.filter((_, i) => i !== idx);
-        for (let i = rest.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          [rest[i], rest[j]] = [rest[j], rest[i]];
-        }
-        originalQueue = [...videos];
-        queue = [current, ...rest];
-        idx = 0;
-      }
+      const idx = Math.max(0, playable.findIndex((v) => v.id === targetId));
+      const video = playable[idx];
 
       set({ playbackTime: 0, duration: 0, abLoopA: null, abLoopB: null, chapters: [] });
-      await invokePlay(queue[idx]);
-      if (isLooping) {
-        try { await invoke('set_loop', { enabled: true }); } catch { /* mpv not ready */ }
-      }
+      await invokePlay(video);
+      // 待っている間にシャッフルを切り替えていることがあるので、キューは始まってから作る
+      const { isShuffle } = get();
       set({
-        currentVideo: queue[idx],
+        currentVideo: video,
         startingVideo: null,
         isPaused: false,
-        queue,
-        queueIndex: idx,
-        originalQueue,
+        queue: isShuffle ? shuffleKeepingFirst(video, playable) : playable,
+        queueIndex: isShuffle ? 0 : idx,
+        originalQueue: isShuffle ? playable : [],
       });
-      useLibraryStore.getState().incrementWatchCount(queue[idx].id).catch(() => {});
-      invoke<Chapter[]>('get_chapters', { videoPath: queue[idx].path })
+      useLibraryStore.getState().incrementWatchCount(video.id).catch(() => {});
+      invoke<Chapter[]>('get_chapters', { videoPath: video.path })
         .then((chapters) => set({ chapters }))
         .catch(() => { set({ chapters: [] }); });
     },
@@ -443,6 +448,8 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
       try {
         await invoke('set_loop', { enabled: next });
       } catch (e) {
+        // 再生していない間は mpv が無くて送れない。設定だけ覚えておき、再生を始めるときに渡す
+        if (!get().currentVideo) return;
         // invoke 失敗時はステートを元に戻す
         set({ isLooping: !next });
         console.error('[toggleLoop] set_loop 失敗:', e);
@@ -478,7 +485,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
       });
     },
 
-    toggleShuffle: async () => {
+    toggleShuffle: () => {
       const { isShuffle, queue, queueIndex, originalQueue } = get();
 
       if (!isShuffle) {
@@ -487,34 +494,14 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
           set({ isShuffle: true });
           return;
         }
-        try {
-          const allVideos = (await useLibraryStore.getState().fetchAllForShuffle())
-            .filter((v) => v.media_type !== 'image');
-          const rest = allVideos.filter((v) => v.id !== current.id);
-          for (let i = rest.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
-            [rest[i], rest[j]] = [rest[j], rest[i]];
-          }
-          set({
-            isShuffle: true,
-            originalQueue: queue,
-            queue: [current, ...rest],
-            queueIndex: 0,
-          });
-        } catch (e) {
-          console.error('[toggleShuffle] 全件取得失敗、現在のキューでシャッフル:', e);
-          const rest = queue.filter((_, i) => i !== queueIndex);
-          for (let i = rest.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
-            [rest[i], rest[j]] = [rest[j], rest[i]];
-          }
-          set({
-            isShuffle: true,
-            originalQueue: queue,
-            queue: [current, ...rest],
-            queueIndex: 0,
-          });
-        }
+        // 今のキューの中だけで並べ替える (プレイリストやグループの外の動画を混ぜない)。
+        // ライブラリからの再生は、始めから絞り込みの全件がキューに入っている
+        set({
+          isShuffle: true,
+          originalQueue: queue,
+          queue: shuffleKeepingFirst(current, queue),
+          queueIndex: 0,
+        });
       } else {
         const current = queue[queueIndex];
         const restored = originalQueue.length > 0 ? originalQueue : queue;
@@ -530,30 +517,23 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
 
     playShuffleAll: async () => {
       try {
-        const { isLooping } = get();
         const allVideos = (await useLibraryStore.getState().fetchAllForShuffle())
           .filter((v) => v.media_type !== 'image');
         if (allVideos.length === 0) return;
         switchSeq++;
         ignorePreviousFileUntil = 0;
 
-        const shuffled = [...allVideos];
-        for (let i = shuffled.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-        }
+        const first = allVideos[Math.floor(Math.random() * allVideos.length)];
+        const shuffled = shuffleKeepingFirst(first, allVideos);
 
         set({ playbackTime: 0, duration: 0, abLoopA: null, abLoopB: null, chapters: [] });
         await invokePlay(shuffled[0]);
-        if (isLooping) {
-          try { await invoke('set_loop', { enabled: true }); } catch { /* mpv not ready */ }
-        }
         set({
           currentVideo: shuffled[0],
           startingVideo: null,
           isPaused: false,
           isShuffle: true,
-          originalQueue: [],
+          originalQueue: allVideos,
           queue: shuffled,
           queueIndex: 0,
         });
@@ -614,7 +594,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
     },
 
     removeFromQueue: (videoId: number) => {
-      const { queue, queueIndex } = get();
+      const { queue, queueIndex, originalQueue } = get();
       const removeIdx = queue.findIndex((v) => v.id === videoId);
       if (removeIdx === -1) return;
       const newQueue = queue.filter((_, i) => i !== removeIdx);
@@ -623,7 +603,12 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
         : removeIdx === queueIndex
           ? Math.min(queueIndex, newQueue.length - 1)
           : queueIndex;
-      set({ queue: newQueue, queueIndex: newIndex });
+      // シャッフルを切ったときに戻ってこないよう、元の並びからも外す
+      set({
+        queue: newQueue,
+        queueIndex: newIndex,
+        originalQueue: originalQueue.filter((v) => v.id !== videoId),
+      });
     },
 
     jumpToQueue: async (index: number) => {

@@ -274,6 +274,28 @@ fn send_ipc_on(mut stream: IpcStream, cmd: Value) -> Result<Value, String> {
     }
 }
 
+// ----- ループ -----
+
+/// mpv の loop-file に渡す値
+fn loop_file_value(enabled: bool) -> &'static str {
+    if enabled { "inf" } else { "no" }
+}
+
+/// ループの設定を変えるコマンド
+fn loop_cmd(enabled: bool) -> Value {
+    json!({"command": ["set_property", "loop-file", loop_file_value(enabled)]})
+}
+
+/// mpv から届いた loop-file の値がループ中を表すか (OFF は false か "no"、ON は "inf" か残り回数)
+fn is_loop_on(data: &Value) -> bool {
+    match data {
+        Value::Bool(b) => *b,
+        Value::String(s) => s != "no",
+        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
+        _ => false,
+    }
+}
+
 // ----- プロパティ監視リーダー -----
 
 /// mpv IPC に接続し、observe_property でプロパティを購読する。
@@ -317,6 +339,7 @@ fn start_reader(
             json!({"command": ["observe_property", 2, "pause"]}),
             json!({"command": ["observe_property", 3, "duration"]}),
             json!({"command": ["observe_property", 4, "idle-active"]}),
+            json!({"command": ["observe_property", 5, "loop-file"]}),
         ] {
             let msg = cmd.to_string() + "\n";
             w.write_all(msg.as_bytes()).map_err(|e| e.to_string())?;
@@ -391,6 +414,10 @@ fn start_reader(
                         "idle-active" => {
                             idle = val["data"].as_bool().unwrap_or(false);
                             set_playing(paused, idle);
+                        }
+                        // mpv のウィンドウのキー (既定は L) で切り替えたときも画面に反映する
+                        "loop-file" => {
+                            let _ = app.emit("mpv://loop", is_loop_on(&val["data"]));
                         }
                         "duration" => {
                             if let Some(d) = val["data"].as_f64() {
@@ -646,7 +673,8 @@ fn measure_in_background(app: tauri::AppHandle, video_id: i64) {
 /// 動画を再生する。
 /// mpv が起動済み (永続ライタあり) なら loadfile で切り替え、
 /// 未起動 or 接続失敗なら mpv を (再) 起動して IPC リーダーを接続する。
-/// `video_id` を渡すと、その動画の音量の補正 (動画どうしの差をならす・手での補正) をかける
+/// `video_id` を渡すと、その動画の音量の補正 (動画どうしの差をならす・手での補正) をかける。
+/// `looping` は画面のループの設定。mpv が動いていない間に変えたものもここで反映される
 #[tauri::command]
 pub async fn play(
     app: tauri::AppHandle,
@@ -655,6 +683,7 @@ pub async fn play(
     db_state: tauri::State<'_, DbState>,
     path: String,
     video_id: Option<i64>,
+    looping: bool,
 ) -> Result<(), String> {
     let mpv_path = settings.lock().map_err(|e| e.to_string())?.mpv_path.clone();
     let (gain, needs_measure) = match video_id {
@@ -682,6 +711,9 @@ pub async fn play(
             // 前の動画の補正のまま始まらないよう、先に付け替える (接続が切れていたら繋ぎ直した先へ送る)
             if let Err(e) = send_to_mpv(state.inner(), gain_cmd(gain)).await {
                 log::debug!("[play] 音量の補正を送れませんでした ({e})");
+            }
+            if let Err(e) = send_to_mpv(state.inner(), loop_cmd(looping)).await {
+                log::debug!("[play] ループの設定を送れませんでした ({e})");
             }
             match send_to_mpv(state.inner(), json!({"command": ["loadfile", path, "replace"]})).await {
                 Ok(()) => {
@@ -723,6 +755,7 @@ pub async fn play(
     // mpv 起動
     log::debug!("[play] mpv 起動");
     let ipc_server_arg = format!("--input-ipc-server={}", mpv_ipc_arg());
+    let loop_arg = format!("--loop-file={}", loop_file_value(looping));
     let af = loudness::af_for_gain(gain);
     let af_arg = (!af.is_empty()).then(|| format!("--af={af}"));
     let mut child = Command::new(&mpv_path)
@@ -737,6 +770,7 @@ pub async fn play(
             "--cache=yes",
             "--demuxer-max-bytes=150MiB",
             "--demuxer-max-back-bytes=50MiB",
+            &loop_arg,
             &ipc_server_arg,
             &path,
         ])
@@ -879,12 +913,7 @@ pub async fn set_loop(
     state: tauri::State<'_, SharedMpvState>,
     enabled: bool,
 ) -> Result<(), String> {
-    let value = if enabled {
-        serde_json::Value::String("inf".to_string())
-    } else {
-        serde_json::Value::String("no".to_string())
-    };
-    send_to_mpv(state.inner(), json!({"command": ["set_property", "loop-file", value]})).await
+    send_to_mpv(state.inner(), loop_cmd(enabled)).await
 }
 
 /// 再生速度を設定する (0.1 〜 10.0)。

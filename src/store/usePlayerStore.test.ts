@@ -75,11 +75,6 @@ describe('toggleShuffle ON', () => {
     const v1 = makeVideo(1);
     const v2 = makeVideo(2);
     const v3 = makeVideo(3);
-    // fetchAllForShuffle が失敗した場合のフォールバック: 現在のキューでシャッフル
-    const { useLibraryStore } = await import('./useLibraryStore');
-    vi.mocked(useLibraryStore.getState).mockReturnValue({
-      fetchAllForShuffle: vi.fn(() => Promise.resolve([v1, v2, v3])),
-    } as never);
     usePlayerStore.setState({
       isShuffle: false,
       queue: [v1, v2, v3],
@@ -558,5 +553,112 @@ describe('キューの切り替え (mpv の反応を待たない)', () => {
     await Promise.all([first, second]);
     expect(playedPaths()).toEqual([b.path]);
     expect(usePlayerStore.getState().currentVideo).toBeNull();
+  });
+});
+
+describe('ループ・シャッフルの反映', () => {
+  const ids = () => usePlayerStore.getState().queue.map((v) => v.id);
+  const library = [1, 2, 3, 4, 5].map(makeVideo);
+  let running = false;
+  let starting: Promise<void> = Promise.resolve();
+
+  beforeEach(() => {
+    running = false;
+    starting = Promise.resolve();
+    vi.mocked(invoke).mockReset();
+    vi.mocked(invoke).mockImplementation((async (cmd: string) => {
+      if (cmd === 'play') { await starting; running = true; }
+      if (cmd === 'quit_mpv') running = false;
+      if (cmd === 'set_loop' && !running) throw new Error('mpv が起動していません');
+      return cmd === 'get_chapters' ? [] : undefined;
+    }) as never);
+    vi.mocked(useLibraryStore.getState).mockReturnValue({
+      fetchAllForShuffle: () => Promise.resolve(library),
+      incrementWatchCount: () => Promise.resolve(),
+      updateProgress: () => Promise.resolve(),
+    } as never);
+  });
+
+  it('待機中に ON にしたループは残り、再生を始めるときに mpv へ渡す', async () => {
+    await usePlayerStore.getState().toggleLoop();
+    expect(usePlayerStore.getState().isLooping).toBe(true);
+    await usePlayerStore.getState().playWithQueue(library, 0);
+    expect(invoke).toHaveBeenCalledWith('play', { path: '/tmp/video1.mp4', videoId: 1, looping: true });
+  });
+
+  it('ループ ON で再生を終えたあと、待機中に OFF にできる', async () => {
+    await usePlayerStore.getState().playWithQueue(library, 0);
+    await usePlayerStore.getState().toggleLoop();
+    await usePlayerStore.getState().quit();
+    await usePlayerStore.getState().toggleLoop();
+    expect(usePlayerStore.getState().isLooping).toBe(false);
+  });
+
+  it('再生中に送れなかったループは元に戻す', async () => {
+    await usePlayerStore.getState().playWithQueue(library, 0);
+    running = false;
+    await usePlayerStore.getState().toggleLoop();
+    expect(usePlayerStore.getState().isLooping).toBe(false);
+  });
+
+  it('mpv の起動を待つ間に変えたループは、起動してから送る', async () => {
+    let start!: () => void;
+    starting = new Promise<void>((r) => { start = r; });
+    const played = usePlayerStore.getState().playWithQueue(library, 0);
+    await usePlayerStore.getState().toggleLoop();
+    eventHandlers.get('mpv://loop')?.({ payload: false }); // 起動時の値
+    start();
+    await played;
+    expect(usePlayerStore.getState().isLooping).toBe(true);
+    expect(invoke).toHaveBeenCalledWith('set_loop', { enabled: true });
+  });
+
+  it('mpv のウィンドウで切り替えたループを表示に反映する', async () => {
+    await usePlayerStore.getState().playWithQueue(library, 0);
+    eventHandlers.get('mpv://loop')?.({ payload: true });
+    expect(usePlayerStore.getState().isLooping).toBe(true);
+  });
+
+  it('シャッフルはすぐ反映し、今のキューの外の動画を混ぜない', async () => {
+    await usePlayerStore.getState().playWithQueue(library.slice(0, 3), 1);
+    usePlayerStore.getState().toggleShuffle();
+    expect(usePlayerStore.getState().isShuffle).toBe(true);
+    expect(ids()[0]).toBe(2);
+    expect(ids().sort()).toEqual([1, 2, 3]);
+    usePlayerStore.getState().toggleShuffle();
+    expect(usePlayerStore.getState().isShuffle).toBe(false);
+    expect(ids()).toEqual([1, 2, 3]);
+    expect(usePlayerStore.getState().queueIndex).toBe(1);
+  });
+
+  it('再生が始まるのを待つ間に ON にしたシャッフルもキューに反映する', async () => {
+    let start!: () => void;
+    starting = new Promise<void>((r) => { start = r; });
+    const played = usePlayerStore.getState().playWithQueue(library, 2);
+    usePlayerStore.getState().toggleShuffle();
+    start();
+    await played;
+    const s = usePlayerStore.getState();
+    expect(s.queueIndex).toBe(0);
+    expect(s.queue[0].id).toBe(3);
+    expect(s.originalQueue).toEqual(library);
+  });
+
+  it('全件シャッフル再生のあと OFF にすると元の並びに戻る', async () => {
+    await usePlayerStore.getState().playShuffleAll();
+    const playing = usePlayerStore.getState().currentVideo!.id;
+    usePlayerStore.getState().toggleShuffle();
+    const s = usePlayerStore.getState();
+    expect(ids()).toEqual([1, 2, 3, 4, 5]);
+    expect(s.queue[s.queueIndex].id).toBe(playing);
+  });
+
+  it('OFF にしても、外した動画や画像はキューに戻らない', async () => {
+    usePlayerStore.setState({ isShuffle: true });
+    const image = { ...makeVideo(9), media_type: 'image' as const };
+    await usePlayerStore.getState().playWithQueue([...library, image], 0);
+    usePlayerStore.getState().removeFromQueue(4);
+    usePlayerStore.getState().toggleShuffle();
+    expect(ids()).toEqual([1, 2, 3, 5]);
   });
 });
