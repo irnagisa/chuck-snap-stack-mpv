@@ -3,6 +3,7 @@ use std::process::Stdio;
 use image::DynamicImage;
 use serde::{Deserialize, Serialize};
 
+use crate::commands::library::thumbnails::representative_seek;
 use crate::commands::settings::SharedAppSettings;
 use crate::db::DbState;
 
@@ -259,6 +260,27 @@ mod tests {
         let _ = phash_from_image(&gradient_h());
     }
 
+    /// 変換してキーフレームの位置が変わっても、同じ場面から計算するので似た動画と判定できる
+    #[tokio::test]
+    #[ignore = "ffmpeg が必要"]
+    async fn real_ffmpeg_phash_survives_reencoding() {
+        let dir = std::env::temp_dir().join(format!("css-phash-it-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let (a, b) = (path("a.mp4"), path("b.mp4"));
+        let run = |args: &[&str]| {
+            let ok = std::process::Command::new("ffmpeg").args(["-y", "-v", "error"]).args(args).status().unwrap();
+            assert!(ok.success());
+        };
+        let enc = ["-c:v", "libx264", "-preset", "veryfast", "-sc_threshold", "0"];
+        run(&[&["-f", "lavfi", "-i", "mandelbrot=s=640x360:r=30:end_scale=0.0001", "-t", "12"], &enc[..], &["-g", "250", &a]].concat());
+        run(&[&["-i", &a], &enc[..], &["-crf", "30", "-g", "97", &b]].concat());
+        let ha = phash_from_image(&extract_frame_with_ffmpeg(&a, "ffmpeg", Some(5.0)).await.unwrap());
+        let hb = phash_from_image(&extract_frame_with_ffmpeg(&b, "ffmpeg", Some(5.0)).await.unwrap());
+        assert!(hamming_distance(ha, hb) <= 4, "distance = {}", hamming_distance(ha, hb));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // ── DB schema ────────────────────────────────────────────────────────────
 
     #[test]
@@ -285,9 +307,11 @@ mod tests {
 // Frame extraction via ffmpeg
 // ---------------------------------------------------------------------------
 
+/// `seek` ちょうどのフレームを取り出す。取り出せなければ先頭のフレームにする
 async fn extract_frame_with_ffmpeg(
     video_path: &str,
     ffmpeg_path: &str,
+    seek: Option<f64>,
 ) -> Result<DynamicImage, String> {
     // Deterministic temp filename based on path
     let name_hash = video_path
@@ -295,47 +319,31 @@ async fn extract_frame_with_ffmpeg(
         .iter()
         .fold(0u64, |h, &b| h.wrapping_mul(31).wrapping_add(b as u64));
     let tmp = std::env::temp_dir().join(format!("phash_{:016x}.jpg", name_hash));
+    let tmp_arg = tmp.to_str().ok_or("invalid tmp path")?;
 
-    // Try seeking to 10 s first; some short videos may fail here
-    let status = crate::commands::utils::background_command(ffmpeg_path)
-        .args([
-            "-y",
-            "-ss", "00:00:10",
-            "-i", video_path,
-            "-frames:v", "1",
-            "-vf", "scale=64:64:force_original_aspect_ratio=disable",
-            "-q:v", "5",
-            tmp.to_str().ok_or("invalid tmp path")?,
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await
-        .map_err(|e| e.to_string())?;
-
-    if !status.success()
-        || !tmp.exists()
-        || tmp.metadata().map(|m| m.len() == 0).unwrap_or(true)
-    {
-        // Fallback: extract from beginning
-        let status2 = crate::commands::utils::background_command(ffmpeg_path)
-            .args([
-                "-y",
-                "-i", video_path,
-                "-frames:v", "1",
-                "-vf", "scale=64:64:force_original_aspect_ratio=disable",
-                "-q:v", "5",
-                tmp.to_str().ok_or("invalid tmp path")?,
-            ])
+    let mut extracted = false;
+    for ss in seek.into_iter().map(Some).chain([None]) {
+        let mut cmd = crate::commands::utils::background_command(ffmpeg_path);
+        cmd.arg("-y");
+        if let Some(ss) = ss {
+            cmd.args(["-ss", &ss.to_string()]);
+        }
+        let status = cmd
+            .args(["-i", video_path, "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "2", tmp_arg])
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .await
             .map_err(|e| e.to_string())?;
-
-        if !status2.success() {
-            return Err("ffmpeg frame extraction failed".to_string());
+        if status.success() && tmp.metadata().is_ok_and(|m| m.len() > 0) {
+            extracted = true;
+            break;
         }
+    }
+    if !extracted {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err("ffmpeg frame extraction failed".to_string());
     }
 
     let result = tokio::task::spawn_blocking({
@@ -418,8 +426,17 @@ pub async fn db_get_videos_without_phash(
         .map_err(|e| e.to_string())
 }
 
-/// Compute the pHash for a single video and persist it to the DB.
-/// Uses an existing thumbnail image when available to avoid spawning ffmpeg.
+/// 画像ファイルを読む。無い・読めないときは None
+async fn open_image(path: &str) -> Option<DynamicImage> {
+    let path = std::path::PathBuf::from(path);
+    tokio::task::spawn_blocking(move || image::open(&path).ok()).await.ok().flatten()
+}
+
+/// 1 本の pHash を計算して保存する。
+///
+/// 動画はサムネイルを使わず、決まった位置のフレームを取り出して計算する。サムネイルはキーフレームから
+/// 作るので、同じ内容でも変換してキーフレームの位置が変わると別の場面になり、似た動画として見つからない。
+/// 画像はサムネイル (無ければ元の画像) から計算する
 #[tauri::command]
 pub async fn db_compute_video_phash(
     db_state: tauri::State<'_, DbState>,
@@ -432,43 +449,33 @@ pub async fn db_compute_video_phash(
         return Err("File not found".to_string());
     }
 
-    // Prefer existing thumbnail — no ffmpeg needed
-    let img_from_thumb: Option<DynamicImage> = if let Some(ref thumb) = thumbnail_path {
-        if !thumb.is_empty() {
-            let tp = std::path::Path::new(thumb).to_path_buf();
-            if tp.exists() {
-                tokio::task::spawn_blocking(move || image::open(&tp).ok())
-                    .await
-                    .unwrap_or(None)
-            } else {
-                None
-            }
-        } else {
-            None
+    let (media_type, duration): (String, Option<f64>) = db_state
+        .conn_read()?
+        .query_row("SELECT media_type, duration FROM videos WHERE id = ?1", [video_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let ffmpeg_path = app_settings.lock().map_err(|e| e.to_string())?.ffmpeg_path.clone();
+    let seek = representative_seek(duration);
+    let thumbnail = thumbnail_path.filter(|t| !t.is_empty());
+
+    let img = if media_type == "video" {
+        match (extract_frame_with_ffmpeg(&video_path, &ffmpeg_path, seek).await, &thumbnail) {
+            (Ok(img), _) => img,
+            (Err(e), Some(t)) => open_image(t).await.ok_or(e)?,
+            (Err(e), None) => return Err(e),
         }
     } else {
-        None
-    };
-
-    let img = if let Some(img) = img_from_thumb {
-        img
-    } else {
-        // For image files, open directly without ffmpeg.
-        let path_clone = video_path.clone();
-        let img_direct = tokio::task::spawn_blocking(move || {
-            image::open(&path_clone).ok()
-        })
-        .await
-        .unwrap_or(None);
-
-        if let Some(img) = img_direct {
-            img
-        } else {
-            let ffmpeg_path = {
-                let s = app_settings.lock().map_err(|e| e.to_string())?;
-                s.ffmpeg_path.clone()
-            };
-            extract_frame_with_ffmpeg(&video_path, &ffmpeg_path).await?
+        let from_thumbnail = match &thumbnail {
+            Some(t) => open_image(t).await,
+            None => None,
+        };
+        match from_thumbnail {
+            Some(img) => img,
+            None => match open_image(&video_path).await {
+                Some(img) => img,
+                None => extract_frame_with_ffmpeg(&video_path, &ffmpeg_path, seek).await?,
+            },
         }
     };
 

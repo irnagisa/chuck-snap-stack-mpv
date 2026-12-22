@@ -51,6 +51,37 @@ pub(super) async fn animated_webp_first_frame_thumbnail(video_path: &str, output
         .map_err(|e| e.to_string())?
 }
 
+/// 動画を代表するフレームの位置 (秒)。None は先頭のフレーム。
+/// 1 秒未満の動画はシーク先が終わりを超えて何も書き出されないことがあるので、シークしない
+pub(crate) fn representative_seek(duration: Option<f64>) -> Option<f64> {
+    match duration {
+        Some(d) if d >= 5.0 => Some(5.0),
+        Some(d) if d >= 1.0 => Some((d * 0.1).max(0.5)),
+        _ => None,
+    }
+}
+
+/// 動画のフレームを 1 枚サムネイルにする。
+/// まず `seek` 以降の最初のキーフレームを使う (手前のキーフレームから復号せずに済むので数倍速い)。
+/// 無ければ `seek` ちょうどのフレーム、それも駄目なら先頭のフレームにする
+async fn video_frame_thumbnail(
+    ffmpeg_path: &str,
+    video_path: &str,
+    seek: Option<f64>,
+    output_path: &str,
+) -> Result<(), String> {
+    let frame = ["-i", video_path, "-frames:v", "1", "-vf", "scale=320:-2"];
+    if let Some(ss) = seek {
+        let ss = ss.to_string();
+        for before in [&["-skip_frame", "nokey", "-ss", &ss][..], &["-ss", &ss][..]] {
+            if ffmpeg_to_webp(ffmpeg_path, &[before, &frame[..]].concat(), output_path).await.is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    ffmpeg_to_webp(ffmpeg_path, &frame, output_path).await
+}
+
 #[tauri::command]
 pub async fn generate_thumbnail(
     app_settings: tauri::State<'_, SharedAppSettings>,
@@ -150,29 +181,8 @@ pub async fn generate_thumbnail(
         };
     }
 
-    // duration に応じてシーク位置を決定する
-    // duration < 1秒の場合は -ss を使わずに先頭フレームを直接抽出する
-    // (短い動画では -ss でシーク先がEOFを超えてffmpegが空出力で終了するため)
-    let seek_secs = match duration {
-        Some(d) if d >= 5.0 => Some(5.0_f64),
-        Some(d) if d >= 1.0 => Some((d * 0.1_f64).max(0.5)),
-        _ => None, // duration 不明または 1 秒未満: シークなし
-    };
-
-    let first_frame = ["-i", video_path.as_str(), "-frames:v", "1", "-vf", "scale=320:-2"];
-    let result = match seek_secs {
-        Some(ss) => {
-            let ss = ss.to_string();
-            let seeked = ["-ss", &ss, "-i", &video_path, "-frames:v", "1", "-vf", "scale=320:-2"];
-            match ffmpeg_to_webp(&ffmpeg_path, &seeked, &output_path).await {
-                Ok(()) => Ok(()),
-                // シーク先で失敗した・空だった → 先頭フレームで再試行
-                Err(_) => ffmpeg_to_webp(&ffmpeg_path, &first_frame, &output_path).await,
-            }
-        }
-        None => ffmpeg_to_webp(&ffmpeg_path, &first_frame, &output_path).await,
-    };
-    result.map(|()| ThumbnailResult { thumbnail_path: output_path, duration, has_audio })
+    video_frame_thumbnail(&ffmpeg_path, &video_path, representative_seek(duration), &output_path).await?;
+    Ok(ThumbnailResult { thumbnail_path: output_path, duration, has_audio })
 }
 
 /// 音声ファイルの波形画像を強制的に生成する (アルバムアートをスキップ)。
@@ -245,5 +255,40 @@ pub async fn capture_frame_at(
         Ok(())
     } else {
         Err("フレームキャプチャに失敗しました".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn representative_seek_by_duration() {
+        assert_eq!(representative_seek(Some(60.0)), Some(5.0));
+        assert_eq!(representative_seek(Some(2.0)), Some(0.5));
+        assert_eq!(representative_seek(Some(0.5)), None);
+        assert_eq!(representative_seek(None), None);
+    }
+
+    /// キーフレームが先頭にしかない動画でも、シークした位置のフレームで作れる
+    #[tokio::test]
+    #[ignore = "ffmpeg が必要"]
+    async fn real_ffmpeg_thumbnail_with_and_without_keyframe_after_seek() {
+        let dir = std::env::temp_dir().join(format!("css-thumb-it-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for gop in ["30", "999"] {
+            let video = dir.join(format!("g{gop}.mp4")).to_string_lossy().into_owned();
+            let ok = std::process::Command::new("ffmpeg")
+                .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=7"])
+                .args(["-c:v", "libx264", "-g", gop, "-sc_threshold", "0", &video])
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+            let out = dir.join(format!("g{gop}.webp")).to_string_lossy().into_owned();
+            video_frame_thumbnail("ffmpeg", &video, Some(5.0), &out).await.unwrap();
+            assert_eq!(image::open(&out).unwrap().width(), 320, "gop={gop}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

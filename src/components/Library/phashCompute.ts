@@ -7,7 +7,7 @@ export interface VideoForPhash {
   thumbnail: string | null;
 }
 
-/** 同時に計算する本数。たいていはサムネイルから計算するので軽く、サムネイルがないものだけ ffmpeg を使う */
+/** 同時に計算する本数。動画は ffmpeg でフレームを取り出す (画像はサムネイルから計算するので軽い) */
 export const PHASH_CONCURRENCY = 4;
 
 /** 1 本の pHash を計算して保存する。読めなければ false (次回また試す) */
