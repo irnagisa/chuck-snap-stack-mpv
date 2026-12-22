@@ -6,14 +6,15 @@ describe('Chuck Snap Stack - Smoke Tests', () => {
   })
 
   it('メインレイアウトが表示される (ヘッダー)', async () => {
-    const header = await $('div.border-b')
+    const header = await $('header')
     await expect(header).toExist()
   })
 
   it('ナビゲーションボタンが存在する', async () => {
-    // $$() 1回で全ボタン取得し、getText()で比較 (focusコマンド呼び出しを最小化)
-    const buttons = await $$('button')
-    const texts = await Promise.all(buttons.slice(0, 20).map(b => b.getText()))
+    // 1 つずつ getText() せず、execute でまとめて読む
+    const texts = await browser.execute(() =>
+      [...document.querySelectorAll('button')].slice(0, 20).map((b) => b.textContent?.trim() ?? ''),
+    )
     expect(texts).toContain('ホーム')
     expect(texts).toContain('ライブラリ')
     expect(texts).not.toContain('Inbox')

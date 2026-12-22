@@ -109,47 +109,6 @@ export function SettingsPanel({ onClose }: Props) {
     getVersion().then(setAppVersion);
   }, []);
 
-  // ウェブサーバー
-  const [wsPort, setWsPort] = useState(7777);
-  const [wsRunning, setWsRunning] = useState(false);
-  const [wsLoading, setWsLoading] = useState(false);
-  const [localIp, setLocalIp] = useState<string | null>(null);
-
-  useEffect(() => {
-    invoke<number | null>('get_web_server_port').then((port) => {
-      if (port != null) {
-        setWsRunning(true);
-        setWsPort(port);
-      }
-    });
-    invoke<string | null>('get_local_ip').then(setLocalIp);
-  }, []);
-
-  const handleStartWs = async () => {
-    setWsLoading(true);
-    try {
-      const actualPort = await invoke<number>('start_web_server', { port: wsPort });
-      setWsPort(actualPort);
-      setWsRunning(true);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
-    } finally {
-      setWsLoading(false);
-    }
-  };
-
-  const handleStopWs = async () => {
-    setWsLoading(true);
-    try {
-      await invoke('stop_web_server');
-      setWsRunning(false);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
-    } finally {
-      setWsLoading(false);
-    }
-  };
-
   useEffect(() => {
     if (!capturingAction) return;
     const handler = (e: KeyboardEvent) => {
@@ -506,41 +465,6 @@ export function SettingsPanel({ onClose }: Props) {
                 aria-label={t('settings.backgroundChecks')}
               />
             </SettingRow>
-          </Section>
-
-          {/* ウェブサーバー */}
-          <Section title={t('settings.sectionWebServer')}>
-            <p className={styles.help}>{t('settings.webServerDesc')}</p>
-            <div className={styles.inputRow}>
-              <label className={styles.inlineLabel} htmlFor="settings-port">{t('settings.port')}</label>
-              <Input
-                id="settings-port"
-                size="sm"
-                className={styles.portInput}
-                type="number"
-                min={1024}
-                max={65535}
-                value={wsPort}
-                disabled={wsRunning}
-                onChange={(e) => setWsPort(Number(e.target.value))}
-              />
-              {wsRunning ? (
-                <Button variant="danger" size="sm" disabled={wsLoading} onClick={handleStopWs}>
-                  {wsLoading ? t('settings.serverStopping') : t('settings.serverStop')}
-                </Button>
-              ) : (
-                <Button variant="primary" size="sm" disabled={wsLoading} onClick={handleStartWs}>
-                  {wsLoading ? t('settings.serverStarting') : t('settings.serverStart')}
-                </Button>
-              )}
-            </div>
-            {wsRunning && (
-              <div className={styles.serverInfo}>
-                <p className={styles.settingTitle}>{t('settings.serverRunning')}</p>
-                <p className={styles.mono}>http://{localIp ?? '???'}:{wsPort}</p>
-                <p className={styles.mono}>/api/videos · /api/stream/:id · /api/thumbnails/:filename</p>
-              </div>
-            )}
           </Section>
 
           {/* キーボードショートカット */}

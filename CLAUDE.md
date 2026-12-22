@@ -86,7 +86,6 @@ chuck-snap-stack/
 │   │   │   ├── ytdlp.rs        # yt-dlp 連携
 │   │   │   ├── watcher.rs      # ファイルシステム監視
 │   │   │   ├── window.rs       # ミニプレイヤーウィンドウ
-│   │   │   ├── webserver.rs    # 組み込み HTTP サーバー (サムネイル配信)
 │   │   │   ├── phash.rs        # 知覚的ハッシュ・重複検出
 │   │   │   ├── media_probe.rs  # 映像の情報 (コーデック・解像度・fps) を ffprobe で調べて media_probe に保存。AV1 にしたときに減る割合の見積もり
 │   │   │   ├── loudness.rs     # 動画ごとの音量の差をならす (ebur128 で測って media_loudness に保存、再生時に mpv の af で上げ下げ)・手での補正
@@ -440,7 +439,7 @@ unlisten();
 - 変換の ffmpeg は `utils::background_std_command` (macOS は `taskpolicy -c utility`) で優先度を下げて起動する。mpv は `--hwdec=auto-safe`。再生中の扱いは設定 `transcode_during_playback` (continue / throttle / pause、既定 continue) で、mpv の pause と idle-active から決めた「再生中」(`mpv::playing_flag`) を `transcode_playback::PlaybackGovernor` が見て ffmpeg に SIGSTOP / SIGCONT を送る (Unix のみ)
 - AV1 変換は SVT-AV1 (`libsvtav1`) を優先し、無い ffmpeg (evermeet.cx の Intel Mac 向けビルドなど) では libaom (`libaom-av1`) で代わりにする。使えるエンコーダーは `ffmpeg -encoders` で調べる
 - HEVC 変換 (`hevc_videotoolbox`) は Intel Mac で画質指定 `-q:v` が使えないためビットレート指定にしている。8 ビット入力は `-pix_fmt nv12` を明示しないと失敗する。libopus は `5.1(side)` 等の配置を受け付けないので `aformat` で並べ替える
-- サムネイルは WebP 形式で生成 (ffmpeg 使用、`webp_thumb::ffmpeg_to_webp` を通す)。WebP の書き出しには libwebp 入りの ffmpeg が要るが、Homebrew の `ffmpeg` など libwebp なしの配布もあるため、書けない ffmpeg では PNG で取り出して `webp` クレートで非可逆 WebP にする。`start_web_server` で組み込み HTTP サーバー (axum) を起動してフロントエンドへ配信する
+- サムネイルは WebP 形式で生成 (ffmpeg 使用、`webp_thumb::ffmpeg_to_webp` を通す)。WebP の書き出しには libwebp 入りの ffmpeg が要るが、Homebrew の `ffmpeg` など libwebp なしの配布もあるため、書けない ffmpeg では PNG で取り出して `webp` クレートで非可逆 WebP にする。フロントエンドへは asset プロトコルで渡す
 - 重複の検出は整理画面の「重複」だけ (`get_duplicate_groups`、中身の一致 + pHash)。ヘッダーの重複ボタンも `openDuplicates` で同じ画面を開く。サムネイルを押すと `DuplicatePreviewDialog` で実際のファイルを見られる。1 本に似た動画を探すのは詳細画面の `db_find_similar_to_video`。pHash は `db_compute_video_phash` で `media_phash` に保存
 - 計算し直せる解析結果のキャッシュを新しく持つときは、`videos` に列を足さず別テーブル (`media_probe` / `media_phash` のように video_id を主キー・ON DELETE CASCADE) にする
 - スキーマは `db/schema.rs` の `TABLES` / `INDEXES` が今の版のすべて。版は `PRAGMA user_version` (`SCHEMA_VERSION`) で持ち、変えるときは版を上げて `db/migrations.rs` の `migrate` に前の版からの書き換えを足す

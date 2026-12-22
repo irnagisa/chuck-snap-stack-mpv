@@ -46,7 +46,6 @@ pub fn run() {
         .manage(TranscodeState::new())
         .manage(commands::ytdlp::YtdlpState::new())
         .manage(MiniPlayerWindowState::new())
-        .manage(commands::webserver::WebServerState::new())
         .invoke_handler(tauri::generate_handler![
             commands::library::scan::scan_directory,
             commands::library::thumbnails::generate_thumbnail,
@@ -100,10 +99,6 @@ pub fn run() {
             commands::window::enter_mini_player,
             commands::window::exit_mini_player,
             commands::window::set_mini_player_size,
-            commands::webserver::start_web_server,
-            commands::webserver::stop_web_server,
-            commands::webserver::get_web_server_port,
-            commands::webserver::get_local_ip,
             // db_settings
             commands::db_settings::db_load_settings,
             commands::db_settings::db_save_settings,

@@ -130,8 +130,14 @@ impl<F: Fn(&Path) -> bool> Volumes<F> {
 }
 
 pub(crate) fn system_mounts() -> Vec<Mount> {
-    Disks::new_with_refreshed_list()
-        .list()
+    let disks = match Disks::new_with_refreshed_list() {
+        Ok(disks) => disks,
+        Err(e) => {
+            log::warn!("ドライブの一覧を取得できませんでした: {e}");
+            return Vec::new();
+        }
+    };
+    disks
         .iter()
         .map(|d| {
             let mount_point = d.mount_point().to_path_buf();

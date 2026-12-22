@@ -193,7 +193,7 @@ async fn download_thumbnail(app: &tauri::AppHandle, url: &str) -> Result<String,
     // URL の SHA-256 ハッシュからファイル名を生成
     let mut hasher = Sha256::new();
     hasher.update(url.as_bytes());
-    let hash = format!("{:x}", hasher.finalize());
+    let hash: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
     let filename = format!("link_{}.webp", &hash[..16]);
 
     let thumbnails_dir = app
