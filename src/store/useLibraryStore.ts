@@ -424,9 +424,11 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
 
   markSeen: (videoId: number) => {
     // 新着だけの絞り込み中でも一覧からは外さない (見ている最中に消えないように。次に読み直すと外れる)
-    set((state) => ({
-      videos: state.videos.map((v) => (v.id === videoId && v.status === 'inbox' ? { ...v, status: 'active' } : v)),
-    }));
+    set((state) => {
+      // 新着でなければ videos の参照を変えない (詳細を開くたびに一覧を描き直さないように)
+      if (!state.videos.some((v) => v.id === videoId && v.status === 'inbox')) return state;
+      return { videos: state.videos.map((v) => (v.id === videoId ? { ...v, status: 'active' } : v)) };
+    });
   },
 
   setWatchDirFilter: async (dir: string | null) => {

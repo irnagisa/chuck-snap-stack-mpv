@@ -303,7 +303,8 @@ function App() {
       // キューは表示中のページ (100 件) だけでなく、今の絞り込み・並び順の全件で作る。
       // ページの最後まで再生したら次のページの動画へ進めるように
       const start = async () => {
-        let all: Video[] = videos;
+        // videos を依存に入れると一覧が変わるたびに全カードが描き直されるので、押したときに読む
+        let all: Video[] = useLibraryStore.getState().videos;
         try {
           const fetched = await useLibraryStore.getState().fetchAllForShuffle();
           if (fetched.some((x) => x.id === v.id)) all = fetched;
@@ -314,7 +315,7 @@ function App() {
       };
       start().catch(console.error);
     },
-    [videos, playWithQueue]
+    [playWithQueue]
   );
 
   const handleContextSetTag = useCallback(

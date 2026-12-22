@@ -79,9 +79,13 @@ function Section({ title, actions, children }: { title: React.ReactNode; actions
 
 export function VideoDetailModal({ video, onClose, onViewImage }: Props) {
   const { t } = useTranslation();
-  const { fetchVideos, updateVideo, rescanVideo } = useLibraryStore();
-  const { play } = usePlayerStore();
-  const { aiEnabled, aiModelType } = useSettingsStore();
+  // ストアは使う値だけを購読する (丸ごとだと再生位置の更新などのたびに描き直される)
+  const fetchVideos = useLibraryStore((s) => s.fetchVideos);
+  const updateVideo = useLibraryStore((s) => s.updateVideo);
+  const rescanVideo = useLibraryStore((s) => s.rescanVideo);
+  const play = usePlayerStore((s) => s.play);
+  const aiEnabled = useSettingsStore((s) => s.aiEnabled);
+  const aiModelType = useSettingsStore((s) => s.aiModelType);
 
   const [localTitle, setLocalTitle] = useState(video.title ?? video.path.split('/').pop() ?? '');
   const [fileSizeBytes, setFileSizeBytes] = useState<number | null>(null);
@@ -123,7 +127,7 @@ export function VideoDetailModal({ video, onClose, onViewImage }: Props) {
   };
 
   // Similar videos state
-  const { openDetailVideo } = useModalStore();
+  const openDetailVideo = useModalStore((s) => s.openDetailVideo);
   const [similarLoading, setSimilarLoading] = useState(false);
   const [similarHashProgress, setSimilarHashProgress] = useState<{ done: number; total: number } | null>(null);
   const [similarVideos, setSimilarVideos] = useState<SimilarVideoItem[]>([]);
@@ -215,7 +219,10 @@ export function VideoDetailModal({ video, onClose, onViewImage }: Props) {
   const [aiAnalyzing, setAiAnalyzing] = useState(false);
   const [aiResult, setAiResult] = useState<AiSuggestionResult | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
-  const { tags, addTagToVideo, createTag, fetchTags } = useTagStore();
+  const tags = useTagStore((s) => s.tags);
+  const addTagToVideo = useTagStore((s) => s.addTagToVideo);
+  const createTag = useTagStore((s) => s.createTag);
+  const fetchTags = useTagStore((s) => s.fetchTags);
 
   useEffect(() => {
     if (isLink) return;
