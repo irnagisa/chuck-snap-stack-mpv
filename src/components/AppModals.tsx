@@ -79,7 +79,9 @@ export function AppModals({ selectedVideoIds, selectedVideos, onClearSelection }
         />
       )}
 
-      {bulkModal === 'delete' && selectedVideos.length > 0 && (
+      {/* 出す条件に selectedVideos を使わない。消す・名前を変えると一覧から外れて空になり、
+          閉じる処理 (onDone) の前にモーダルが外れて bulkModal と選択が残ってしまう */}
+      {bulkModal === 'delete' && selectedVideoIds.size > 0 && (
         <BulkDeleteModal
           videos={selectedVideos}
           onClose={closeBulkModal}
@@ -114,7 +116,7 @@ export function AppModals({ selectedVideoIds, selectedVideos, onClearSelection }
         />
       )}
 
-      {bulkModal === 'rename' && selectedVideos.length > 0 && (
+      {bulkModal === 'rename' && selectedVideoIds.size > 0 && (
         <BulkRenameModal
           videos={selectedVideos}
           onClose={closeBulkModal}

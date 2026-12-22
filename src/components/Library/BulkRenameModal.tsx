@@ -70,9 +70,11 @@ function computeNewName(
   }
 }
 
-export function BulkRenameModal({ videos, onClose, onDone }: Props) {
+export function BulkRenameModal({ videos: selectedVideos, onClose, onDone }: Props) {
   const { t } = useTranslation();
   const { renameVideoFile } = useLibraryStore();
+  // 処理中に一覧が読み直されても、開いたときに選んでいたものを対象にし続ける
+  const [videos] = useState(selectedVideos);
 
   const [mode, setMode] = useState<RenameMode>('replace');
   const [search, setSearch] = useState('');

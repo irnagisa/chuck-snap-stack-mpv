@@ -13,9 +13,11 @@ interface Props {
   onDone: () => void;
 }
 
-export function BulkDeleteModal({ videos, onClose, onDone }: Props) {
+export function BulkDeleteModal({ videos: selectedVideos, onClose, onDone }: Props) {
   const { t } = useTranslation();
   const { removeMultiple } = useLibraryStore();
+  // 処理中に一覧が読み直されても、開いたときに選んでいたものを対象にし続ける
+  const [videos] = useState(selectedVideos);
   const [loading, setLoading] = useState(false);
   const dialog = useDialogClose(onClose);
   const count = videos.length;
