@@ -370,6 +370,14 @@
     border-radius: var(--radius-xl);
     overflow: hidden;
   }
+  /* 仮想化した一覧 (MissingFilesList)。ダイアログのほかの部分 (16rem) を除いた高さの中でスクロールする */
+  .panelScroller {
+    max-height: calc(100dvh - 16rem);
+    overflow-y: auto;
+  }
+  .panelRows {
+    position: relative;
+  }
   .panelHead {
     display: flex;
     flex-wrap: wrap;
@@ -396,6 +404,11 @@
     cursor: pointer;
     transition: background-color var(--duration-fast) ease;
 
+    &[data-virtual] {
+      position: absolute;
+      right: 0;
+      left: 0;
+    }
     & + & {
       border-top: 1px solid var(--color-border);
     }

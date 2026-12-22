@@ -1,20 +1,14 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from "react-i18next";
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { Check, LoaderCircle } from "lucide-react";
-import { Button, Checkbox, Dialog, useDialogClose } from "../ui";
+import { Button, Dialog, useDialogClose } from "../ui";
+import { MissingFilesList, type MissingVideo } from "./MissingFilesList";
 import styles from "./LibraryModal.module.css";
 
 interface Props {
   onClose: () => void;
-}
-
-interface MissingVideo {
-  id: number;
-  path: string;
-  title: string | null;
-  reason: 'missing' | 'empty';
 }
 
 export function MissingFilesModal({ onClose }: Props) {
@@ -64,14 +58,14 @@ export function MissingFilesModal({ onClose }: Props) {
     }
   };
 
-  const toggleItem = (id: number) => {
+  const toggleItem = useCallback((id: number) => {
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  };
+  }, []);
 
   const handleRemove = async () => {
     if (selected.size === 0) return;
@@ -144,25 +138,7 @@ export function MissingFilesModal({ onClose }: Props) {
             </Button>
           </div>
 
-          <div className={styles.panel}>
-            {items.map((item) => (
-              <label
-                key={item.id}
-                className={styles.panelRow}
-                data-tone="danger"
-                data-selected={selected.has(item.id) || undefined}
-              >
-                <Checkbox checked={selected.has(item.id)} onCheckedChange={() => toggleItem(item.id)} />
-                <span className={styles.fileText}>
-                  <span className={styles.fileName}>{item.title ?? item.path.split('/').pop()}</span>
-                  <span className={styles.filePath}>{item.path}</span>
-                </span>
-                <span className={styles.badge} data-tone={item.reason === 'missing' ? 'danger' : 'warning'}>
-                  {item.reason === 'missing' ? t('missingFiles.badgeMissing') : t('missingFiles.badgeEmpty')}
-                </span>
-              </label>
-            ))}
-          </div>
+          <MissingFilesList items={items} selected={selected} onToggle={toggleItem} />
         </div>
       )}
     </Dialog>
