@@ -29,7 +29,7 @@ $D/driver.sh restore      # 終わったら通常の識別子でビルドし直�
 - `run` は前後でテスト用識別子のデータ (`~/Library/{Application Support,Caches,WebKit}/com.irnagisa.chuck-snap-stack.e2etest`) を消す。毎回空のライブラリから始まる
 - スクリーンショットは `$OUT` (既定 `/tmp/chuck-snap-stack-run/`) に出る。**撮ったら Read で見ること**
 - `SEED_THUMB=1` は使われていないサムネイルを 1 つ置く (「ストレージ整理 → サムネイルを整理」で本物のトーストを出すため)
-- 1 回の `run` は 1〜2 分かかる (下の「5 秒待ち」のため)
+- 1 回の `run` は 10 秒前後 (spec の長さによる)
 
 ### spec の書き方
 
@@ -53,7 +53,7 @@ $D/driver.sh restore      # 終わったら通常の識別子でビルドし直�
 - **HOME を変えてもデータは分けられない。** Rust 側の app data は `$HOME` に従うが、WebKit の localStorage は本物の `~/Library/WebKit/` のまま使われる。画面側が保存していた監視フォルダの設定が引き継がれ、分けたつもりの DB に本物のフォルダを取り込んでしまった。分けるには識別子を変える (`driver.sh build` がやっている)
 - **埋め込み WebDriver は先に起動していたインスタンスにつながる。** `pnpm tauri dev` が動いていると、テストの操作はそちら (本物のデータ) に行く。driver は起動中のアプリを見つけると止まる
 - **`pnpm tauri dev` が作るバイナリは画面を同梱していない** (Vite の開発サーバーから読む)。dev を止めた後にそのバイナリを使うと画面が出ない。`tauri build --debug --no-bundle` で作り直す
-- **`$` / `$$` / `click` は 1 回ごとに約 5 秒待たされる。** `@wdio/tauri-service` がコマンドの前に毎回ウィンドウのフォーカスを確かめ、`window.__TAURI__` が無い (withGlobalTauri off) ため 5 秒のタイムアウトまで待つ (`Tauri core.invoke not available after 5s timeout` の警告が出る。driver はこの行を消している)。`execute` と `action` は待たないので、トースト (3 秒で消える) のような急ぐ操作は `waitRect` + `clickAt` で行う。mocha のタイムアウトは `wdio.run.conf.ts` で 15 分にしてある
+- **`beforeSuite` で `switchToWindow` を呼んでいるのを消さない** (`e2e/wdio.conf.ts`)。`@wdio/tauri-service` は要素を探すたびに前面のウィンドウをアプリに問い合わせるが、このアプリは応えられず (withGlobalTauri off) 毎回 5 秒待つ。ウィンドウを明示的に選ぶと問い合わせをやめる。待ちが無いので、`$$` の件数は `toBeElementsArrayOfSize` のように待つ書き方で確かめる
 - 要素を見つけた直後でも、モーダルの中身が読み込み直されると要素が作り直されて `element wasn't found` になる。押す直前に `$()` で取り直す
 - **ウィンドウが OS の前面にならないことがある** (`document.hasFocus()` が false)。そのときは入力欄を `clickAt` で押してもフォーカスが入らない。確かめたい操作でなければ `execute` で `.focus()` する。同じ理由で blur に頼る不具合 (フォーカスが外れて閉じる等) はここでは再現しない
 - ミニプレイヤーの大きさ (小 / 中) は前回の値が残る。中サイズのボタンは出ているときだけ押す (`specs/organizer-mini-player.spec.ts`)
@@ -68,7 +68,7 @@ $D/driver.sh restore      # 終わったら通常の識別子でビルドし直�
 | `ABORT: … is not the test-identifier build` | `driver.sh build` を実行する (`restore` や `pnpm tauri dev` の後は通常の識別子になっている) |
 | `ABORT: another Chuck Snap Stack is running` | ユーザーに dev / アプリを終了してもらう |
 | `ABORT: test DB is not empty` | 分けたはずのデータに何か入っている。続けずに原因を調べる |
-| `Timeout of 60000ms exceeded` | 5 秒待ちが積み重なった。`wdio.run.conf.ts` を通さずに走らせていないか確認 |
+| `Timeout of 60000ms exceeded` / `core.invoke not available after 5s timeout` | 5 秒待ちが起きている。`beforeSuite` の `switchToWindow` が効いているか確認 |
 | 撮った画面に本物のライブラリ (タグ・カテゴリ・件数) が写る | すぐ止める。別のインスタンスにつながっているか、識別子が通常のまま |
 
 ## テスト

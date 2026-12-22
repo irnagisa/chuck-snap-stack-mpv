@@ -1,26 +1,23 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { memo, useState, useEffect, useRef, useCallback } from 'react';
 import { VideoOrganizerPanel } from '../common/VideoOrganizerPanel';
+import { VolumeAdjust } from '../common/VolumeAdjust';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { appCacheDir, join } from '@tauri-apps/api/path';
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { useModalStore } from '../../store/useModalStore';
-import { useTagStore } from '../../store/useTagStore';
 import { usePlayerStore } from '../../store/usePlayerStore';
-import { useSettingsStore } from '../../store/useSettingsStore';
 import { TranscodeModal } from './TranscodeModal';
-import { Button, Checkbox, Dialog, Input, SegmentedControl, Select, Tabs } from '../ui';
+import { Button, Checkbox, Input, SegmentedControl, Select, Tabs } from '../ui';
 import { ThumbImage } from './MediaThumb';
-import { TagBadge } from './TagBadge';
 import { GroupSection } from './GroupSection';
 import styles from './VideoDetailModal.module.css';
-import type { Video, SubtitleFile, AiSuggestionResult, AiNewSuggestion } from '../../types';
-import { listen } from '@tauri-apps/api/event';
+import type { Video, SubtitleFile } from '../../types';
 import { toast } from '../../store/useToastStore';
 import { similarityPct } from '../../utils/phash';
 import { formatTime, formatFileSize } from '../../utils/time';
-import { Check, Copy, ExternalLink, Film, FolderOpen, Image as ImageIcon, Info, Layers, LoaderCircle, Maximize2, Music, Play, Plus, Wrench, X } from "lucide-react";
+import { Check, Copy, ExternalLink, Film, FolderOpen, Image as ImageIcon, Info, Layers, LoaderCircle, Maximize2, Music, Play, Wrench, X } from "lucide-react";
 
 interface Props {
   video: Video;
@@ -76,11 +73,13 @@ function Section({ title, actions, children }: { title: React.ReactNode; actions
 }
 
 
-export function VideoDetailModal({ video, onClose, onViewImage }: Props) {
+export const VideoDetailModal = memo(function VideoDetailModal({ video, onClose, onViewImage }: Props) {
   const { t } = useTranslation();
-  const { fetchVideos, updateVideo, rescanVideo } = useLibraryStore();
-  const { play } = usePlayerStore();
-  const { aiEnabled, aiModelType } = useSettingsStore();
+  // ストアは使う値だけを購読する (丸ごとだと再生位置の更新などのたびに描き直される)
+  const fetchVideos = useLibraryStore((s) => s.fetchVideos);
+  const updateVideo = useLibraryStore((s) => s.updateVideo);
+  const rescanVideo = useLibraryStore((s) => s.rescanVideo);
+  const play = usePlayerStore((s) => s.play);
 
   const [localTitle, setLocalTitle] = useState(video.title ?? video.path.split('/').pop() ?? '');
   const [fileSizeBytes, setFileSizeBytes] = useState<number | null>(null);
@@ -102,13 +101,12 @@ export function VideoDetailModal({ video, onClose, onViewImage }: Props) {
   const [localSourceUrl, setLocalSourceUrl] = useState(video.source_url ?? '');
   const titleRef = useRef<HTMLInputElement>(null);
 
-  // タブ: リンクには類似・ツールが無い (AI タグ提案が有効ならツールは出す)
+  // タブ: リンクには類似・ツールが無い
   const groupInfo = useLibraryStore((s) => s.videoGroups[video.id]);
   const tabs: DetailTab[] = [
     'info',
     'group',
-    ...(isLink ? [] : (['similar'] as const)),
-    ...(!isLink || aiEnabled ? (['tools'] as const) : []),
+    ...(isLink ? [] : (['similar', 'tools'] as const)),
   ];
   const [tab, setTab] = useState<DetailTab>(readDetailTab);
   const activeTab = tabs.includes(tab) ? tab : 'info';
@@ -122,7 +120,7 @@ export function VideoDetailModal({ video, onClose, onViewImage }: Props) {
   };
 
   // Similar videos state
-  const { openDetailVideo } = useModalStore();
+  const openDetailVideo = useModalStore((s) => s.openDetailVideo);
   const [similarLoading, setSimilarLoading] = useState(false);
   const [similarHashProgress, setSimilarHashProgress] = useState<{ done: number; total: number } | null>(null);
   const [similarVideos, setSimilarVideos] = useState<SimilarVideoItem[]>([]);
@@ -207,15 +205,6 @@ export function VideoDetailModal({ video, onClose, onViewImage }: Props) {
     }
   };
 
-  // AI tag suggestion state
-  const [aiModelDownloaded, setAiModelDownloaded] = useState<boolean | null>(null);
-  const [aiDownloading, setAiDownloading] = useState(false);
-  const [aiDownloadProgress, setAiDownloadProgress] = useState(0);
-  const [aiAnalyzing, setAiAnalyzing] = useState(false);
-  const [aiResult, setAiResult] = useState<AiSuggestionResult | null>(null);
-  const [aiError, setAiError] = useState<string | null>(null);
-  const { tags, addTagToVideo, createTag, fetchTags } = useTagStore();
-
   useEffect(() => {
     if (isLink) return;
     invoke<number>('get_file_size', { path: video.path })
@@ -225,91 +214,6 @@ export function VideoDetailModal({ video, onClose, onViewImage }: Props) {
       .then(setDimensions)
       .catch(() => {});
   }, [video.path, isLink]);
-
-  useEffect(() => {
-    invoke<{ downloaded: boolean; downloading: boolean; progress: number }>(
-      'check_ai_model_status',
-      { modelType: aiModelType }
-    )
-      .then((s) => {
-        setAiModelDownloaded(s.downloaded);
-        setAiDownloading(s.downloading);
-        setAiDownloadProgress(s.progress);
-      })
-      .catch(() => setAiModelDownloaded(false));
-  }, [aiModelType]);
-
-  useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    let cancelled = false;
-    listen<number>('ai://download-progress', (e) => {
-      setAiDownloadProgress(e.payload);
-      if (e.payload >= 1.0) {
-        setAiDownloading(false);
-        setAiModelDownloaded(true);
-      }
-    }).then((fn) => {
-      // コンポーネントが listen() 解決前にアンマウントされた場合は
-      // 即座に unlisten して登録済みリスナーを解放する
-      if (cancelled) { fn(); } else { unlisten = fn; }
-    });
-    return () => { cancelled = true; unlisten?.(); };
-  }, []);
-
-  const handleDownloadAiModel = async () => {
-    setAiDownloading(true);
-    setAiDownloadProgress(0);
-    setAiError(null);
-    try {
-      await invoke('download_ai_model', { modelType: aiModelType });
-    } catch (e) {
-      setAiError(String(e));
-      setAiDownloading(false);
-    }
-  };
-
-  const handleAnalyzeTags = async () => {
-    setAiAnalyzing(true);
-    setAiError(null);
-    try {
-      const result = await invoke<AiSuggestionResult>('analyze_thumbnail_for_tags', {
-        videoId: video.id,
-      });
-      setAiResult(result);
-    } catch (e) {
-      setAiError(String(e));
-    } finally {
-      setAiAnalyzing(false);
-    }
-  };
-
-  const handleApplyMatchedTag = async (tagId: number) => {
-    try {
-      await addTagToVideo(video.id, tagId);
-    } catch {
-      // ignore duplicate
-    }
-  };
-
-  // 新規タグ候補: 名前を確認するダイアログを開く
-  const [newTagOpen, setNewTagOpen] = useState(false);
-  const [newTagName, setNewTagName] = useState('');
-  const handleNewSuggestionClick = (sug: AiNewSuggestion) => {
-    setNewTagName(sug.name);
-    setNewTagOpen(true);
-  };
-  const handleCreateNewTag = async () => {
-    const name = newTagName.trim();
-    if (!name) return;
-    setNewTagOpen(false);
-    try {
-      const tag = await createTag(name, '#6366f1');
-      await addTagToVideo(video.id, tag.id);
-      await fetchTags();
-    } catch {
-      // ignore duplicate
-    }
-  };
 
   const progressPercent =
     video.duration && video.duration > 0
@@ -431,36 +335,6 @@ export function VideoDetailModal({ video, onClose, onViewImage }: Props) {
           }}
         />
       )}
-
-      {/* AI の新規タグ候補から作るタグ名の確認 */}
-      <Dialog
-        open={newTagOpen}
-        onOpenChange={setNewTagOpen}
-        size="sm"
-        title={t('detail.newTagTitle')}
-        description={t('detail.newTagDesc')}
-        showClose={false}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setNewTagOpen(false)}>
-              {t('detail.newTagCancel')}
-            </Button>
-            <Button variant="primary" disabled={!newTagName.trim()} onClick={handleCreateNewTag}>
-              {t('detail.newTagCreate')}
-            </Button>
-          </>
-        }
-      >
-        <Input
-          size="md"
-          className={styles.fullWidth}
-          value={newTagName}
-          onChange={(e) => setNewTagName(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter') handleCreateNewTag(); }}
-          aria-label={t('detail.newTagTitle')}
-          autoFocus
-        />
-      </Dialog>
 
       <div className={styles.root}>
         {/* ヘッダー */}
@@ -629,6 +503,13 @@ export function VideoDetailModal({ video, onClose, onViewImage }: Props) {
                 <VideoOrganizerPanel video={video} />
               </section>
 
+              {/* 音量の補正 (動画・音声) */}
+              {!isLink && localMediaType !== 'image' && (
+                <section className={styles.section}>
+                  <VolumeAdjust videoId={video.id} />
+                </section>
+              )}
+
               {/* メタデータ */}
               {!isLink && (
                 <section className={styles.section}>
@@ -795,77 +676,6 @@ export function VideoDetailModal({ video, onClose, onViewImage }: Props) {
                 </Section>
               )}
 
-              {/* AI タグ提案 */}
-              {aiEnabled && (
-                <Section title={t('detail.aiTitle')}>
-                  <p className={styles.warning}>{t('detail.aiNsfwWarning')}</p>
-
-                  {aiModelDownloaded === false && !aiDownloading && (
-                    <Button variant="primary" size="md" fullWidth onClick={handleDownloadAiModel}>
-                      {t('detail.aiEnable', { size: aiModelType === 'joytag' ? '~700 MB' : '~200 MB' })}
-                    </Button>
-                  )}
-
-                  {aiDownloading && (
-                    <div className={styles.stackTight}>
-                      <div className={styles.meter}>
-                        <div className={styles.meterBar} style={{ width: `${Math.round(aiDownloadProgress * 100)}%` }} />
-                      </div>
-                      <p className={`${styles.muted} ${styles.center}`}>
-                        {t('detail.aiDownloading', { percent: Math.round(aiDownloadProgress * 100) })}
-                      </p>
-                    </div>
-                  )}
-
-                  {aiModelDownloaded && !aiDownloading && (
-                    <>
-                      <Button variant="primary" size="sm" onClick={handleAnalyzeTags} disabled={aiAnalyzing || !localThumbnail}>
-                        {aiAnalyzing ? t('detail.aiAnalyzing') : t('detail.aiAnalyze')}
-                      </Button>
-                      {!localThumbnail && <p className={styles.muted}>{t('detail.aiNeedThumbnail')}</p>}
-                      {aiError && <p className={styles.error}>{aiError}</p>}
-
-                      {aiResult && aiResult.matched_tags.length > 0 && (
-                        <div className={styles.stackTight}>
-                          <p className={styles.label}>{t('detail.aiMatched')}</p>
-                          {aiResult.matched_tags.map((m) => {
-                            const tag = tags.find((tg) => tg.id === m.tag_id);
-                            if (!tag) return null;
-                            return (
-                              <label key={m.tag_id} className={styles.check}>
-                                <Checkbox onCheckedChange={(v) => { if (v === true) handleApplyMatchedTag(m.tag_id); }} />
-                                <TagBadge tag={tag} showIcon />
-                                <span className={styles.score}>{(m.score * 100).toFixed(0)}%</span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {aiResult && aiResult.new_suggestions.length > 0 && (
-                        <div className={styles.stackTight}>
-                          <p className={styles.label}>{t('detail.aiNew')}</p>
-                          <div className={styles.wrap}>
-                            {aiResult.new_suggestions.map((sug) => (
-                              <Button
-                                variant="secondary"
-                                size="xs"
-                                key={sug.name}
-                                onClick={() => handleNewSuggestionClick(sug)}
-                                title={t('detail.aiScore', { score: (sug.score * 100).toFixed(0) })}
-                              >
-                                <Plus aria-hidden />
-                                {sug.name}
-                              </Button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </Section>
-              )}
-
               {/* 字幕 */}
               {!isLink && (
                 <Section
@@ -902,4 +712,4 @@ export function VideoDetailModal({ video, onClose, onViewImage }: Props) {
       </div>
     </>
   );
-}
+});

@@ -7,6 +7,7 @@ import { useLibraryStore } from "./store/useLibraryStore";
 import { useShallow } from "zustand/shallow";
 import { usePlayerStore } from "./store/usePlayerStore";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
+import { useDebouncedSearch } from "./hooks/useDebouncedSearch";
 import { useWatcher } from "./hooks/useWatcher";
 import { useBackgroundChecks } from "./hooks/useBackgroundChecks";
 import { useDragDrop } from "./hooks/useDragDrop";
@@ -14,7 +15,6 @@ import { useTheme } from "./hooks/useTheme";
 import { useModalStore } from "./store/useModalStore";
 import { useLibraryViewStore } from "./store/useLibraryViewStore";
 import { PlayerControls } from "./components/Player/PlayerControls";
-import { MiniPlayer } from "./components/Player/MiniPlayer";
 import { LibraryGrid } from "./components/Library/LibraryGrid";
 import type { LibraryViewHandle } from "./components/Library/LibraryGrid";
 import { LibraryList } from "./components/Library/LibraryList";
@@ -26,12 +26,16 @@ import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { AppHeader } from "./components/AppHeader";
 import { WatchDirRemovedAlert } from "./components/WatchDirRemovedAlert";
 import { LibrarySidebar } from "./components/Library/LibrarySidebar";
+import { KeptView } from "./components/Layout/KeptView";
+import { useLatestCallback } from "./hooks/useLatestCallback";
+import { useTransitionStore } from "./hooks/useTransitionStore";
 import { LibraryFilterBar } from "./components/Library/LibraryFilterBar";
 import { BatchActionBar } from "./components/Library/BatchActionBar";
 import { HomeView } from "./components/Home/HomeView";
 import {
   DetailPlaceholder,
   DropOverlay,
+  MiniPlayerSwitch,
   Pagination,
   ThreePaneLayout,
   layoutStyles as styles,
@@ -44,6 +48,11 @@ type MainView = "home" | "library";
 
 const { viewEnter } = motionPresets;
 
+function MainToasts() {
+  const isMiniPlayer = usePlayerStore((s) => s.isMiniPlayer);
+  return isMiniPlayer ? null : <ToastContainer />;
+}
+
 function App() {
   const { t } = useTranslation();
 
@@ -51,7 +60,7 @@ function App() {
     videos, totalCount, currentPage, pageSize,
     filterSearch, filterCategoryId, filterTagIds, filterTagMode,
     filterMinRating, filterRatingMode, filterHasAudio, filterMinDuration, filterMaxDuration,
-    filterWatchedStatus, filterNewOnly, filterWatchDir, filterMediaType, filterAv1, filterCollapseGroups, filterSortBy, filterSortOrder,
+    filterWatchedStatus, filterNewOnly, filterWatchDir, filterMediaType, filterAv1, filterCollapseGroups, filterSortBy, filterSortOrder, filterSortSeed,
     isThumbnailGenerating, isDbReady, dbError,
   } = useLibraryStore(useShallow((s) => ({
     videos: s.videos,
@@ -75,30 +84,30 @@ function App() {
     filterCollapseGroups: s.filterCollapseGroups,
     filterSortBy: s.filterSortBy,
     filterSortOrder: s.filterSortOrder,
+    filterSortSeed: s.filterSortSeed,
     isThumbnailGenerating: s.isThumbnailGenerating,
     isDbReady: s.isDbReady,
     dbError: s.dbError,
   })));
 
-  const { initDb, scanAndImport, setSearch, setPage, fetchVideos } =
+  const { initDb, scanAndImport, setPage, fetchVideos } =
     useLibraryStore(useShallow((s) => ({
       initDb: s.initDb,
       scanAndImport: s.scanAndImport,
-      setSearch: s.setSearch,
       setPage: s.setPage,
       fetchVideos: s.fetchVideos,
     })));
 
-  const currentVideo = usePlayerStore((s) => s.currentVideo);
-  const isMiniPlayer = usePlayerStore((s) => s.isMiniPlayer);
+  // 再生中の動画・詳細の動画が替わると広い範囲を描き直すので、急がない更新にして再生バーの反応を先に出す
+  const currentVideoId = useTransitionStore(usePlayerStore, (s) => s.currentVideo?.id ?? null);
+  const detailVideo = useTransitionStore(useModalStore, (s) => s.detailVideo);
   const playWithQueue = usePlayerStore((s) => s.playWithQueue);
 
-  const { openBulkModal, openAddToPlaylist, openDetailVideo, detailVideo, closeDetailVideo, closeAll } =
+  const { openBulkModal, openAddToPlaylist, openDetailVideo, closeDetailVideo, closeAll } =
     useModalStore(useShallow((s) => ({
       openBulkModal: s.openBulkModal,
       openAddToPlaylist: s.openAddToPlaylist,
       openDetailVideo: s.openDetailVideo,
-      detailVideo: s.detailVideo,
       closeDetailVideo: s.closeDetailVideo,
       closeAll: s.closeAll,
     })));
@@ -142,22 +151,21 @@ function App() {
   const libraryRef = useRef<LibraryViewHandle>(null);
   const pendingScrollRef = useRef<{ id: number; delay: number } | null>(null);
 
-  // Debounce search
-  useEffect(() => {
-    const timer = setTimeout(() => setSearch(searchInput), 500);
-    return () => clearTimeout(timer);
-  }, [searchInput]);
+  const [searchComposing, setSearchComposing] = useState(false);
+  useDebouncedSearch(searchInput, searchComposing);
 
   useEffect(() => { initDb(); }, []);
 
   // 再生中の動画が変わったら詳細パネルも追従
+  const syncDetailToCurrent = useCallback(() => {
+    const { currentVideo } = usePlayerStore.getState();
+    const { detailVideo: shown } = useModalStore.getState();
+    if (currentVideo && shown && shown.id !== currentVideo.id) openDetailVideo(currentVideo);
+  }, [openDetailVideo]);
   useEffect(() => {
-    if (!currentVideo) return;
-    if (useModalStore.getState().detailVideo) {
-      openDetailVideo(currentVideo);
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentVideo?.id]);
+    // ミニプレイヤーの間は見えないので作り直さず、戻ったときに合わせる
+    if (currentVideoId !== null && !usePlayerStore.getState().isMiniPlayer) syncDetailToCurrent();
+  }, [currentVideoId, syncDetailToCurrent]);
 
   // 指定の動画が載っているページへ移ってスクロールする (今のページにあればスクロールだけ)
   const revealVideo = (targetId: number, scrollDelay = 80) => {
@@ -169,7 +177,7 @@ function App() {
       filterSearch, filterCategoryId, filterTagIds, filterTagMode,
       filterMinRating, filterRatingMode, filterHasAudio, filterMinDuration, filterMaxDuration,
       filterWatchedStatus, filterNewOnly, filterWatchDir, filterMediaType, filterAv1, filterCollapseGroups,
-      filterSortBy, filterSortOrder,
+      filterSortBy, filterSortOrder, filterSortSeed,
     } = useLibraryStore.getState();
     invoke<number | null>('db_find_video_page', {
       videoId: targetId,
@@ -178,7 +186,7 @@ function App() {
         filterMinRating, filterRatingMode, filterHasAudio, filterMinDuration,
         filterMaxDuration: filterMaxDuration > 0 ? filterMaxDuration : null,
         filterWatchedStatus, filterNewOnly, filterWatchDir, filterMediaType, filterAv1, filterCollapseGroups,
-        filterSortBy, filterSortOrder,
+        filterSortBy, filterSortOrder, filterSortSeed,
         currentPage: 1, pageSize,
       },
     }).then((page) => {
@@ -197,16 +205,11 @@ function App() {
   }, [detailVideo?.id]);
 
   // ミニプレイヤーから戻ったら、最後に再生していた動画のページ・位置に合わせる
-  // (ライブラリはマウントし直し、ウィンドウも元の大きさに戻るので、列数が決まるのを待ってからスクロールする)
-  const wasMiniPlayerRef = useRef(isMiniPlayer);
-  useEffect(() => {
-    const wasMini = wasMiniPlayerRef.current;
-    wasMiniPlayerRef.current = isMiniPlayer;
-    if (!wasMini || isMiniPlayer) return;
+  const handleReturnFromMini = () => {
+    syncDetailToCurrent();
     const targetId = usePlayerStore.getState().currentVideo?.id;
-    if (targetId != null) revealVideo(targetId, 400);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMiniPlayer]);
+    if (targetId != null) revealVideo(targetId);
+  };
 
   // ページ移動後に pendingScroll を消化
   useEffect(() => {
@@ -235,6 +238,14 @@ function App() {
     }
     setPendingImport({ path: selected, fileCount: previewResult.files.length, useDirAsCategory });
   };
+
+  // memo した子に渡すので参照を変えない
+  const pickDir = useLatestCallback(handlePickDir);
+  const handleSearchClear = useCallback(() => setSearchInput(""), []);
+  const handleCloseDetail = useCallback(() => {
+    closeDetailVideo();
+    fetchVideos();
+  }, [closeDetailVideo, fetchVideos]);
 
   const handleSetPage = (page: number) => {
     setSelectedVideoIds(new Set());
@@ -289,22 +300,35 @@ function App() {
         filterSearch, filterCategoryId, filterTagIds.join(","), filterTagMode,
         filterMinRating, filterRatingMode, filterHasAudio, filterMinDuration, filterMaxDuration,
         filterWatchedStatus, filterNewOnly, filterWatchDir, filterMediaType, filterAv1, filterCollapseGroups,
-        filterSortBy, filterSortOrder, currentPage,
+        filterSortBy, filterSortOrder, filterSortSeed, currentPage,
       ].join("|"),
     [
       filterSearch, filterCategoryId, filterTagIds, filterTagMode,
       filterMinRating, filterRatingMode, filterHasAudio, filterMinDuration, filterMaxDuration,
       filterWatchedStatus, filterNewOnly, filterWatchDir, filterMediaType, filterAv1, filterCollapseGroups,
-      filterSortBy, filterSortOrder, currentPage,
+      filterSortBy, filterSortOrder, filterSortSeed, currentPage,
     ]
   );
 
   const handlePlay = useCallback(
     (v: Video) => {
       if (v.media_type === "image") { setViewingImage(v); return; }
-      playWithQueue(videos, videos.findIndex((x) => x.id === v.id));
+      // キューは表示中のページ (100 件) だけでなく、今の絞り込み・並び順の全件で作る。
+      // ページの最後まで再生したら次のページの動画へ進めるように
+      const start = async () => {
+        // videos を依存に入れると一覧が変わるたびに全カードが描き直されるので、押したときに読む
+        let all: Video[] = useLibraryStore.getState().videos;
+        try {
+          const fetched = await useLibraryStore.getState().fetchAllForShuffle();
+          if (fetched.some((x) => x.id === v.id)) all = fetched;
+        } catch (e) {
+          console.error("[handlePlay] 全件の取得に失敗、表示中のページで再生:", e);
+        }
+        await playWithQueue(all, all.findIndex((x) => x.id === v.id));
+      };
+      start().catch(console.error);
     },
-    [videos, playWithQueue]
+    [playWithQueue]
   );
 
   const handleContextSetTag = useCallback(
@@ -347,20 +371,17 @@ function App() {
 
   return (
     <main className={styles.app}>
-      {isMiniPlayer ? (
-        <motion.div key="mini" className={styles.shell} {...viewEnter}>
-          <MiniPlayer />
-        </motion.div>
-      ) : (
-        <motion.div key="full" className={styles.shell} {...viewEnter}>
+      <MiniPlayerSwitch onReturn={handleReturnFromMini}>
+        <motion.div className={styles.shell} {...viewEnter}>
           <AppHeader
             mainView={mainView}
             searchInput={searchInput}
             useDirAsCategory={useDirAsCategory}
             onMainViewChange={setMainView}
             onSearchChange={setSearchInput}
-            onSearchClear={() => setSearchInput("")}
-            onPickDir={handlePickDir}
+            onSearchCompositionChange={setSearchComposing}
+            onSearchClear={handleSearchClear}
+            onPickDir={pickDir}
             onUseDirAsCategoryChange={setUseDirAsCategory}
           />
 
@@ -368,9 +389,9 @@ function App() {
 
           {/* ボディ */}
           <div className={styles.body}>
-            {/* ビュー切替: key が変わるたびに新しいビューをフェードインさせる */}
-            <motion.div key={mainView} className={styles.fill} {...viewEnter}>
-              {mainView === "home" ? (
+            {/* ホームは開くたびに読み直すので作り直す。ライブラリは作り直すと重いので隠しておく */}
+            {mainView === "home" && (
+              <motion.div className={styles.fill} {...viewEnter}>
                 <ErrorBoundary>
                   <HomeView
                     onShowNew={handleHomeShowNew}
@@ -378,104 +399,105 @@ function App() {
                     onOpenFolder={handleHomeOpenFolder}
                   />
                 </ErrorBoundary>
-              ) : (
-                <ThreePaneLayout
-                  sidebar={isDbReady ? <LibrarySidebar /> : null}
-                  detailKey={detailVideo?.id ?? "empty"}
-                  detail={
-                    detailVideo ? (
-                      <VideoDetailModal
-                        key={detailVideo.id}
-                        video={detailVideo}
-                        onClose={() => { closeDetailVideo(); fetchVideos(); }}
-                        onViewImage={setViewingImage}
-                      />
-                    ) : (
-                      <DetailPlaceholder />
-                    )
-                  }
-                >
-                  {!isDbReady && !dbError && (
-                    <p className={styles.status}>{t("app.dbInitializing")}</p>
-                  )}
-                  {dbError && (
-                    <p className={styles.status} data-tone="error">
-                      {t("app.dbError", { error: dbError })}
-                    </p>
-                  )}
+              </motion.div>
+            )}
+            <KeptView active={mainView === "library"}>
+              <ThreePaneLayout
+                sidebar={isDbReady ? <LibrarySidebar /> : null}
+                detailKey={detailVideo?.id ?? "empty"}
+                detail={
+                  detailVideo ? (
+                    <VideoDetailModal
+                      key={detailVideo.id}
+                      video={detailVideo}
+                      onClose={handleCloseDetail}
+                      onViewImage={setViewingImage}
+                    />
+                  ) : (
+                    <DetailPlaceholder />
+                  )
+                }
+              >
+                {!isDbReady && !dbError && (
+                  <p className={styles.status}>{t("app.dbInitializing")}</p>
+                )}
+                {dbError && (
+                  <p className={styles.status} data-tone="error">
+                    {t("app.dbError", { error: dbError })}
+                  </p>
+                )}
 
-                  {isDbReady && (
-                    <ErrorBoundary>
-                      <div className={styles.libraryColumn}>
-                        <LibraryFilterBar />
+                {isDbReady && (
+                  <ErrorBoundary>
+                    <div className={styles.libraryColumn}>
+                      <LibraryFilterBar />
 
-                        <Collapse show={selectedVideoIds.size > 0} data={selectedVideoIds}>
-                          {(ids) => (
-                            <BatchActionBar
-                              selectedVideoIds={ids}
-                              isThumbnailGenerating={isThumbnailGenerating}
-                              onClearSelection={() => setSelectedVideoIds(new Set())}
+                      <Collapse show={selectedVideoIds.size > 0} data={selectedVideoIds}>
+                        {(ids) => (
+                          <BatchActionBar
+                            selectedVideoIds={ids}
+                            isThumbnailGenerating={isThumbnailGenerating}
+                            onClearSelection={() => setSelectedVideoIds(new Set())}
+                          />
+                        )}
+                      </Collapse>
+
+                      <div className={styles.libraryView}>
+                        <motion.div key={viewMode} className={styles.viewSwap} {...viewEnter}>
+                          {viewMode === "list" ? (
+                            <LibraryList
+                              ref={libraryRef}
+                              videos={videos}
+                              emptyState={libraryEmptyState}
+                              currentVideoId={currentVideoId}
+                              detailVideoId={detailVideo?.id ?? null}
+                              scrollResetKey={scrollResetKey}
+                              onPlay={handlePlay}
+                              onShowDetail={openDetailVideo}
+                              onAddToPlaylist={openAddToPlaylist}
+                              onSetTag={handleContextSetTag}
+                              onSetCategory={handleContextSetCategory}
+                              onMoveDir={handleContextMoveDir}
+                              selectedIds={selectedVideoIds}
+                              onSelectionChange={setSelectedVideoIds}
+                            />
+                          ) : (
+                            <LibraryGrid
+                              ref={libraryRef}
+                              videos={videos}
+                              emptyState={libraryEmptyState}
+                              currentVideoId={currentVideoId}
+                              detailVideoId={detailVideo?.id ?? null}
+                              scrollResetKey={scrollResetKey}
+                              onPlay={handlePlay}
+                              onShowDetail={openDetailVideo}
+                              onAddToPlaylist={openAddToPlaylist}
+                              onSetTag={handleContextSetTag}
+                              onSetCategory={handleContextSetCategory}
+                              onMoveDir={handleContextMoveDir}
+                              selectedIds={selectedVideoIds}
+                              onSelectionChange={setSelectedVideoIds}
                             />
                           )}
-                        </Collapse>
-
-                        <div className={styles.libraryView}>
-                          <motion.div key={viewMode} className={styles.viewSwap} {...viewEnter}>
-                            {viewMode === "list" ? (
-                              <LibraryList
-                                ref={libraryRef}
-                                videos={videos}
-                                emptyState={libraryEmptyState}
-                                currentVideoId={currentVideo?.id ?? null}
-                                detailVideoId={detailVideo?.id ?? null}
-                                scrollResetKey={scrollResetKey}
-                                onPlay={handlePlay}
-                                onShowDetail={openDetailVideo}
-                                onAddToPlaylist={openAddToPlaylist}
-                                onSetTag={handleContextSetTag}
-                                onSetCategory={handleContextSetCategory}
-                                onMoveDir={handleContextMoveDir}
-                                selectedIds={selectedVideoIds}
-                                onSelectionChange={setSelectedVideoIds}
-                              />
-                            ) : (
-                              <LibraryGrid
-                                ref={libraryRef}
-                                videos={videos}
-                                emptyState={libraryEmptyState}
-                                currentVideoId={currentVideo?.id ?? null}
-                                detailVideoId={detailVideo?.id ?? null}
-                                scrollResetKey={scrollResetKey}
-                                onPlay={handlePlay}
-                                onShowDetail={openDetailVideo}
-                                onAddToPlaylist={openAddToPlaylist}
-                                onSetTag={handleContextSetTag}
-                                onSetCategory={handleContextSetCategory}
-                                onMoveDir={handleContextMoveDir}
-                                selectedIds={selectedVideoIds}
-                                onSelectionChange={setSelectedVideoIds}
-                              />
-                            )}
-                          </motion.div>
-                        </div>
-
-                        <Pagination
-                          currentPage={currentPage}
-                          totalPages={totalPages}
-                          totalCount={totalCount}
-                          onPageChange={handleSetPage}
-                        />
+                        </motion.div>
                       </div>
-                    </ErrorBoundary>
-                  )}
-                </ThreePaneLayout>
-              )}
-            </motion.div>
+
+                      <Pagination
+                        currentPage={currentPage}
+                        totalPages={totalPages}
+                        totalCount={totalCount}
+                        onPageChange={handleSetPage}
+                      />
+                    </div>
+                  </ErrorBoundary>
+                )}
+              </ThreePaneLayout>
+            </KeptView>
           </div>
 
           <PlayerControls />
         </motion.div>
-      )}
+      </MiniPlayerSwitch>
 
       {viewingImage && (
         <ImageViewerModal
@@ -493,7 +515,7 @@ function App() {
       />
 
       {/* ミニプレイヤーは狭いので toast を出さない (ストアには残るので、消えずに残る toast は元に戻すと出る) */}
-      {!isMiniPlayer && <ToastContainer />}
+      <MainToasts />
 
       <ConfirmDialog
         open={pendingImport !== null}

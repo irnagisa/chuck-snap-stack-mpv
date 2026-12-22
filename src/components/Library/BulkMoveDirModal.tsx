@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { Video } from '../../types';
 import { useTagStore, getCategoryPath } from '../../store/useTagStore';
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
@@ -10,6 +11,10 @@ import styles from "./LibraryModal.module.css";
 
 interface Props {
   videoIds: number[];
+  /** 動かす動画。渡さなければ一覧から探す (再生中の動画は一覧に出ていないことがある) */
+  sourceVideos?: Video[];
+  /** 1 件動かすたびに新しいパスを知らせる */
+  onMoved?: (videoId: number, newPath: string) => void;
   onClose: () => void;
   onDone: () => void;
 }
@@ -18,7 +23,7 @@ function basename(path: string): string {
   return path.replace(/\\/g, '/').replace(/\/$/, '').split('/').pop() ?? path;
 }
 
-export function BulkMoveDirModal({ videoIds, onClose, onDone }: Props) {
+export function BulkMoveDirModal({ videoIds, sourceVideos, onMoved, onClose, onDone }: Props) {
   const { t } = useTranslation();
   const { categories } = useTagStore();
   const { watchDirs, videos, moveVideoFile, fetchVideos } = useLibraryStore();
@@ -35,7 +40,7 @@ export function BulkMoveDirModal({ videoIds, onClose, onDone }: Props) {
     let failCount = 0;
 
     for (let i = 0; i < videoIds.length; i++) {
-      const video = videos.find((v) => v.id === videoIds[i]);
+      const video = (sourceVideos ?? videos).find((v) => v.id === videoIds[i]);
       if (!video) { setDone(i + 1); continue; }
 
       let destDir = targetDir;
@@ -46,8 +51,9 @@ export function BulkMoveDirModal({ videoIds, onClose, onDone }: Props) {
         destDir = catPath ? `${targetDir}/${catPath}` : `${targetDir}/Unsorted`;
       }
 
-      const result = await moveVideoFile(video.id, destDir);
+      const result = await moveVideoFile(video.id, destDir, video.path);
       if (result === null) failCount++;
+      else onMoved?.(video.id, result);
       setDone(i + 1);
     }
 
@@ -57,6 +63,8 @@ export function BulkMoveDirModal({ videoIds, onClose, onDone }: Props) {
 
     await fetchVideos();
     setLoading(false);
+    // 1 件も動かせなかったら開いたままにして、別のフォルダを選べるようにする
+    if (failCount === videoIds.length) return;
     dialog.close(onDone);
   };
 

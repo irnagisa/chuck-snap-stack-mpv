@@ -10,16 +10,20 @@
 //!
 //! 抜き出しのハッシュは `media_content_digest` に取っておき、サイズと更新日時が変わっていなければ
 //! 次からはファイルを読まずに使う (外付けや NAS では読み比べがいちばん時間がかかる)。
+//!
+//! 画面を閉じた・条件を変えたときは `DuplicateScanState` で途中でも止め、二重に走らせない。
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, State};
 
 use super::fs_clone::{clone_info, CloneInfo};
 use super::phash::hamming_distance;
@@ -40,6 +44,28 @@ const MAX_BUCKET: usize = 2000;
 
 /// 返すグループ数の上限 (件数・容量の合計は全グループ分)
 const GROUP_LIMIT: usize = 200;
+
+/// 重複の確認の止め方。確認ごとに画面が増えていく番号を付け、新しい番号が来たら古い確認を止める。
+/// 番号の大小だけで決めるので、止める指示と次の確認が前後して届いても、新しいほうは止まらない
+#[derive(Default)]
+pub struct DuplicateScanState {
+    /// この番号より小さい確認は止める
+    oldest_valid: AtomicU64,
+    /// 同時に 1 つだけ走らせる (止めた確認が、読んでいる途中のファイルを終えるまで次は待つ)
+    running: Mutex<()>,
+}
+
+impl DuplicateScanState {
+    fn begin(&self, scan_id: u64) {
+        self.oldest_valid.fetch_max(scan_id, Ordering::SeqCst);
+    }
+    fn cancel(&self, scan_id: u64) {
+        self.oldest_valid.fetch_max(scan_id.saturating_add(1), Ordering::SeqCst);
+    }
+    fn is_cancelled(&self, scan_id: u64) -> bool {
+        self.oldest_valid.load(Ordering::SeqCst) > scan_id
+    }
+}
 
 struct Row {
     item: CleanupItem,
@@ -380,12 +406,26 @@ fn load_rows(conn: &rusqlite::Connection) -> Result<(Vec<Row>, i64), String> {
 /// 重複のグループを、消したときに空く容量の大きい順に返す。
 /// `dir` を渡すと、そのフォルダの中のファイルを含むグループだけにする
 /// (ほかのフォルダにある同じファイルとの重複も見つけられるよう、比べるのはライブラリ全体)。
-/// 残すものはフォルダの外のものを優先し、おすすめがそのフォルダの側を消すようにする
+/// 残すものはフォルダの外のものを優先し、おすすめがそのフォルダの側を消すようにする。
+/// `scan_id` は呼ぶたびに増やす番号。新しい番号で呼ぶか `cancel_duplicate_scan` で止めると、途中でエラーを返す
 #[tauri::command]
-pub async fn get_duplicate_groups(app: AppHandle, dir: Option<String>) -> Result<DuplicateGroups, String> {
+pub async fn get_duplicate_groups(
+    app: AppHandle,
+    dir: Option<String>,
+    scan_id: u64,
+) -> Result<DuplicateGroups, String> {
+    app.state::<DuplicateScanState>().begin(scan_id);
     // ファイルの情報を読む・読み比べるのはどれも待ちが長いので、まとめて別スレッドで行う
     let dir = dir.filter(|d| !d.trim().is_empty());
     tokio::task::spawn_blocking(move || {
+        let scan = app.state::<DuplicateScanState>();
+        // 中身のない鍵なので、前の確認が panic していても続けてよい
+        let _running = scan.running.lock().unwrap_or_else(|e| e.into_inner());
+        let cancelled = || scan.is_cancelled(scan_id);
+        const CANCELLED: &str = "重複の確認を中断しました";
+        if cancelled() {
+            return Err(CANCELLED.to_string());
+        }
         let state = app.state::<DbState>();
         if let Err(e) = super::db_videos::fill_missing_file_sizes(&state) {
             log::warn!("[storage] file_size の取得に失敗しました: {e}");
@@ -399,7 +439,11 @@ pub async fn get_duplicate_groups(app: AppHandle, dir: Option<String>) -> Result
         let fresh: RefCell<Vec<(i64, CachedDigest)>> = RefCell::new(Vec::new());
         let mut groups = build_groups(
             rows,
+            // 止められたら残りのファイルは読まない (結果は下で捨てる)
             |it| {
+                if cancelled() {
+                    return None;
+                }
                 let (digest, new) =
                     digest_with_cache(Path::new(&it.path), u64::try_from(it.file_size).ok()?, cache.get(&it.id));
                 if let Some(new) = new {
@@ -407,15 +451,18 @@ pub async fn get_duplicate_groups(app: AppHandle, dir: Option<String>) -> Result
                 }
                 digest
             },
-            |it| clone_info(Path::new(&it.path)),
+            |it| if cancelled() { None } else { clone_info(Path::new(&it.path)) },
             |it| dir.as_deref().is_none_or(|d| !is_in_dir(&it.path, d)),
         );
         let fresh = fresh.into_inner();
         if !fresh.is_empty() {
-            // 保存できなくても結果は返す (次回また読む)
+            // 途中で止めても、読んだ分は次に使えるよう保存する。保存できなくても結果は返す (次回また読む)
             if let Err(e) = state.conn().and_then(|mut c| save_digests(&mut c, &fresh).map_err(|e| e.to_string())) {
                 log::warn!("[storage] 重複の比較結果を保存できませんでした: {e}");
             }
+        }
+        if cancelled() {
+            return Err(CANCELLED.to_string());
         }
         if let Some(dir) = dir.as_deref() {
             groups.retain(|g| g.items.iter().any(|it| is_in_dir(&it.path, dir)));
@@ -429,9 +476,32 @@ pub async fn get_duplicate_groups(app: AppHandle, dir: Option<String>) -> Result
     .map_err(|e| e.to_string())?
 }
 
+/// `scan_id` までの重複の確認を止める (画面を閉じた・別の一覧に切り替えた)
+#[tauri::command]
+pub fn cancel_duplicate_scan(scan: State<'_, DuplicateScanState>, scan_id: u64) {
+    scan.cancel(scan_id);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newer_scan_or_cancel_stops_only_older_scans() {
+        let s = DuplicateScanState::default();
+        s.begin(10);
+        assert!(!s.is_cancelled(10));
+        s.begin(11);
+        assert!(s.is_cancelled(10), "新しい確認が始まったら古いほうを止める");
+        assert!(!s.is_cancelled(11));
+        s.cancel(10);
+        assert!(!s.is_cancelled(11), "遅れて届いた古い中断で新しい確認を止めない");
+        s.cancel(12);
+        s.begin(12);
+        assert!(s.is_cancelled(12), "中断が先に届いても止まる");
+        s.begin(13);
+        assert!(!s.is_cancelled(13));
+    }
 
     fn row(id: i64, size: i64, phash: Option<u64>, duration: Option<f64>) -> Row {
         Row {

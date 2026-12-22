@@ -1,6 +1,6 @@
 [package]
 name = "chuck-snap-stack"
-version = "1.0.4"
+version = "1.1.0"
 description = "Chuck Snap Stack - Media Manager & Viewer"
 authors = ["irnagisa"]
 edition = "2021"
@@ -25,31 +25,21 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 walkdir = "2"
-tokio = { version = "1", features = ["time", "process", "rt", "net", "sync", "io-util", "macros"] }
-tokio-util = { version = "0.7", features = ["io"] }
-axum = "0.7"
-tower-http = { version = "0.5", features = ["cors"] }
-rusqlite = { version = "0.31", features = ["bundled"] }
-which = "6"
-notify = "6"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+tokio = { version = "1", features = ["time", "process", "rt", "io-util", "macros"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+which = "8"
+notify = "9"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream", "json", "query"] }
 futures-util = "0.3"
 log = "0.4"
 trash = "5"
 image = "0.25"
-csv = "1.3"
-sha2 = "0.10"
-rand = "0.8"
-sysinfo = { version = "0.32", default-features = false, features = ["disk"] }
-scraper = "0.20"
+sha2 = "0.11"
+rand = "0.10"
+sysinfo = { version = "0.40", default-features = false, features = ["disk"] }
+scraper = "0.29"
 unicode-normalization = "0.1"
-tauri-plugin-wdio-webdriver = "1"
-# default-features を無効化し api-22 以降を含めない: SessionBuilder::new() が
-# api-22 で追加された SessionOptionsSetEpSelectionPolicy(MaxEfficiency) を無条件に呼ぶが、
-# この呼び出しが Intel Mac + macOS Tahoe で EP/デバイス列挙のため無限にハングする
-# (Session::builder() から一切復帰しない) 問題を確認したため、api-21 に留める。
-ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "ndarray", "api-21"] }
-ndarray = "0.17"
+tauri-plugin-wdio-webdriver = "2"
 webp = { version = "0.3.1", default-features = false }
 
 [target.'cfg(unix)'.dependencies]

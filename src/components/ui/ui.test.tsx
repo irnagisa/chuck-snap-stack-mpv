@@ -69,13 +69,15 @@ describe('Dialog', () => {
     const toast = screen.getByText('トースト');
     fireEvent.pointerDown(toast, { button: 0, pointerType: 'mouse' });
     fireEvent.click(toast);
+    // Radix は click の後に遅れて外側の操作を知らせるので、届くのを待ってから確かめる
+    await new Promise((r) => setTimeout(r, 0));
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
 
     const outside = screen.getByText('外側');
     fireEvent.pointerDown(outside, { button: 0, pointerType: 'mouse' });
     fireEvent.click(outside);
-    expect(onChange).toHaveBeenCalledWith(false);
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith(false));
   });
 });
 

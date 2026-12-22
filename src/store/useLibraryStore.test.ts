@@ -525,6 +525,16 @@ describe('new items', () => {
     expect(useLibraryStore.getState().videos.map((v) => v.status)).toEqual(['active', 'inbox', 'missing']);
   });
 
+  it('markSeen keeps the list reference when the video is not new', () => {
+    const videos = [video(1, 'active'), video(2, 'inbox')];
+    useLibraryStore.setState({ videos });
+
+    useLibraryStore.getState().markSeen(1);
+    useLibraryStore.getState().markSeen(99);
+
+    expect(useLibraryStore.getState().videos).toBe(videos);
+  });
+
   it('incrementWatchCount also clears the new flag', async () => {
     useLibraryStore.setState({ videos: [video(1, 'inbox')] });
     mockInvoke.mockResolvedValueOnce(undefined);

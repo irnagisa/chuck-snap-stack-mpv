@@ -8,11 +8,12 @@ type BulkModal = 'delete' | 'tag' | 'category' | 'rename' | 'rating' | 'moveDir'
 interface ModalStore {
   showSettings: boolean;
   showDownload: boolean;
-  showDuplicates: boolean;
   showGroupSuggestions: boolean;
   showMissingFiles: boolean;
   showStats: boolean;
   showStorage: boolean;
+  /** 整理画面を重複の一覧から開く (ヘッダーの重複ボタン) */
+  storageDuplicates: boolean;
   showQueuePanel: boolean;
   showExport: boolean;
   showSmartPlaylist: boolean;
@@ -27,8 +28,6 @@ interface ModalStore {
   closeSettings: () => void;
   openDownload: () => void;
   closeDownload: () => void;
-  openDuplicates: () => void;
-  closeDuplicates: () => void;
   openGroupSuggestions: () => void;
   closeGroupSuggestions: () => void;
   openMissingFiles: () => void;
@@ -36,6 +35,8 @@ interface ModalStore {
   openStats: () => void;
   closeStats: () => void;
   openStorage: () => void;
+  /** 整理画面を重複の一覧から開く */
+  openDuplicates: () => void;
   closeStorage: () => void;
   toggleQueuePanel: () => void;
   closeQueuePanel: () => void;
@@ -59,11 +60,11 @@ interface ModalStore {
 export const useModalStore = create<ModalStore>((set) => ({
   showSettings: false,
   showDownload: false,
-  showDuplicates: false,
   showGroupSuggestions: false,
   showMissingFiles: false,
   showStats: false,
   showStorage: false,
+  storageDuplicates: false,
   showQueuePanel: false,
   showExport: false,
   showSmartPlaylist: false,
@@ -78,15 +79,14 @@ export const useModalStore = create<ModalStore>((set) => ({
   closeSettings: () => set({ showSettings: false }),
   openDownload: () => set({ showDownload: true }),
   closeDownload: () => set({ showDownload: false }),
-  openDuplicates: () => set({ showDuplicates: true }),
-  closeDuplicates: () => set({ showDuplicates: false }),
   openGroupSuggestions: () => set({ showGroupSuggestions: true }),
   closeGroupSuggestions: () => set({ showGroupSuggestions: false }),
   openMissingFiles: () => set({ showMissingFiles: true }),
   closeMissingFiles: () => set({ showMissingFiles: false }),
   openStats: () => set({ showStats: true }),
   closeStats: () => set({ showStats: false }),
-  openStorage: () => set({ showStorage: true }),
+  openStorage: () => set({ showStorage: true, storageDuplicates: false }),
+  openDuplicates: () => set({ showStorage: true, storageDuplicates: true }),
   closeStorage: () => set({ showStorage: false }),
   toggleQueuePanel: () => set((s) => ({ showQueuePanel: !s.showQueuePanel })),
   closeQueuePanel: () => set({ showQueuePanel: false }),
@@ -114,11 +114,11 @@ export const useModalStore = create<ModalStore>((set) => ({
   closeAll: () => set({
     showSettings: false,
     showDownload: false,
-    showDuplicates: false,
-    showGroupSuggestions: false,
+      showGroupSuggestions: false,
     showMissingFiles: false,
     showStats: false,
     showStorage: false,
+    storageDuplicates: false,
     showQueuePanel: false,
     showExport: false,
     showSmartPlaylist: false,

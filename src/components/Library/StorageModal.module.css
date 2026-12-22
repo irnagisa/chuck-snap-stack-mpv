@@ -324,8 +324,13 @@
   }
 }
 
-/* ---- 重複・ゴミ箱・AI モデル・残りファイル (StorageDuplicates / Storage*Panel) ---- */
+/* ---- 重複・ゴミ箱・残りファイル (StorageDuplicates / Storage*Panel) ---- */
 @layer ui {
+  /* 数百行並ぶので、画面の外の行は描かない */
+  .candidateRow {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 4rem;
+  }
   .dupList {
     display: flex;
     flex-direction: column;
@@ -363,5 +368,83 @@
     max-height: 15rem;
     overflow-y: auto;
     overscroll-behavior: contain;
+  }
+}
+
+/* ---- 重複のプレビュー (StorageCandidateRow のサムネイル / DuplicatePreviewDialog) ---- */
+@layer ui {
+  .previewThumb {
+    position: relative;
+    padding: 0;
+    cursor: zoom-in;
+
+    &:hover .previewIcon,
+    &:focus-visible .previewIcon {
+      opacity: 1;
+    }
+  }
+  .previewIcon {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: oklch(0% 0 0 / 0.45);
+    color: white;
+    opacity: 0.6;
+    transition: opacity var(--duration-fast) ease;
+
+    & svg {
+      width: 1rem;
+      height: 1rem;
+    }
+  }
+
+  .preview {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .previewStage {
+    position: relative;
+    display: grid;
+    place-items: center;
+    height: min(26rem, 50vh);
+    overflow: hidden;
+    border-radius: var(--radius-lg);
+    background: black;
+    color: white;
+    color-scheme: dark;
+
+    & video,
+    & img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+    & audio {
+      width: min(28rem, 90%);
+    }
+  }
+  .previewError {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-4);
+    font-size: var(--text-sm);
+    text-align: center;
+  }
+  .previewNav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+  .previewPath {
+    margin: 0;
+    color: var(--color-fg-muted);
+    font-size: var(--text-xs);
+    overflow-wrap: anywhere;
+    user-select: text;
   }
 }

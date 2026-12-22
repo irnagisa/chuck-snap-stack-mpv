@@ -1,9 +1,9 @@
-use std::collections::HashMap;
 use std::process::Stdio;
 
 use image::DynamicImage;
 use serde::{Deserialize, Serialize};
 
+use crate::commands::library::thumbnails::representative_seek;
 use crate::commands::settings::SharedAppSettings;
 use crate::db::DbState;
 
@@ -260,52 +260,25 @@ mod tests {
         let _ = phash_from_image(&gradient_h());
     }
 
-    // ── union-find ───────────────────────────────────────────────────────────
-
-    #[test]
-    fn union_find_singleton_roots_to_self() {
-        let mut parent: Vec<usize> = (0..5).collect();
-        for i in 0..5 {
-            assert_eq!(find(&mut parent, i), i);
-        }
-    }
-
-    #[test]
-    fn union_find_joins_two_elements() {
-        let mut parent = vec![0, 1, 2];
-        union(&mut parent, 0, 1);
-        assert_eq!(find(&mut parent, 0), find(&mut parent, 1));
-    }
-
-    #[test]
-    fn union_find_is_transitive() {
-        let mut parent: Vec<usize> = (0..5).collect();
-        union(&mut parent, 0, 1);
-        union(&mut parent, 1, 2);
-        // 0 and 2 are in the same set transitively
-        assert_eq!(find(&mut parent, 0), find(&mut parent, 2));
-    }
-
-    #[test]
-    fn union_find_does_not_merge_disjoint_sets() {
-        let mut parent: Vec<usize> = (0..4).collect();
-        union(&mut parent, 0, 1);
-        union(&mut parent, 2, 3);
-        assert_eq!(find(&mut parent, 0), find(&mut parent, 1));
-        assert_eq!(find(&mut parent, 2), find(&mut parent, 3));
-        assert_ne!(find(&mut parent, 0), find(&mut parent, 2));
-    }
-
-    #[test]
-    fn union_find_path_compression_is_idempotent() {
-        let mut parent: Vec<usize> = (0..5).collect();
-        union(&mut parent, 0, 1);
-        union(&mut parent, 1, 2);
-        union(&mut parent, 2, 3);
-        let root_first = find(&mut parent, 0);
-        let root_second = find(&mut parent, 0);
-        assert_eq!(root_first, root_second);
-        assert_eq!(root_first, find(&mut parent, 3));
+    /// 変換してキーフレームの位置が変わっても、同じ場面から計算するので似た動画と判定できる
+    #[tokio::test]
+    #[ignore = "ffmpeg が必要"]
+    async fn real_ffmpeg_phash_survives_reencoding() {
+        let dir = std::env::temp_dir().join(format!("css-phash-it-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let (a, b) = (path("a.mp4"), path("b.mp4"));
+        let run = |args: &[&str]| {
+            let ok = std::process::Command::new("ffmpeg").args(["-y", "-v", "error"]).args(args).status().unwrap();
+            assert!(ok.success());
+        };
+        let enc = ["-c:v", "libx264", "-preset", "veryfast", "-sc_threshold", "0"];
+        run(&[&["-f", "lavfi", "-i", "mandelbrot=s=640x360:r=30:end_scale=0.0001", "-t", "12"], &enc[..], &["-g", "250", &a]].concat());
+        run(&[&["-i", &a], &enc[..], &["-crf", "30", "-g", "97", &b]].concat());
+        let ha = phash_from_image(&extract_frame_with_ffmpeg(&a, "ffmpeg", Some(5.0)).await.unwrap());
+        let hb = phash_from_image(&extract_frame_with_ffmpeg(&b, "ffmpeg", Some(5.0)).await.unwrap());
+        assert!(hamming_distance(ha, hb) <= 4, "distance = {}", hamming_distance(ha, hb));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ── DB schema ────────────────────────────────────────────────────────────
@@ -328,87 +301,17 @@ mod tests {
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM media_phash", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0);
     }
-
-    #[test]
-    fn find_similar_videos_groups_identical_hashes() {
-        // Simulate the N² grouping logic used in db_find_similar_videos.
-        // 42 vs 65535: distance = popcount(42 ^ 65535) = 14 bits → well above threshold 8
-        let hashes: Vec<u64> = vec![42, 42, 65535, 42];
-        let n = hashes.len();
-        let mut parent: Vec<usize> = (0..n).collect();
-
-        for i in 0..n {
-            for j in (i + 1)..n {
-                if hamming_distance(hashes[i], hashes[j]) <= 8 {
-                    union(&mut parent, i, j);
-                }
-            }
-        }
-
-        // Indices 0, 1, 3 share hash 42 → same root
-        assert_eq!(find(&mut parent, 0), find(&mut parent, 1));
-        assert_eq!(find(&mut parent, 0), find(&mut parent, 3));
-        // Index 2 (hash 65535) is isolated (distance to 42 = 14 > 8)
-        assert_ne!(find(&mut parent, 0), find(&mut parent, 2));
-    }
-
-    #[test]
-    fn find_similar_videos_respects_threshold() {
-        // Distance between 0 and 7 (0b111) = 3 bits
-        let hashes: Vec<u64> = vec![0, 7];
-        let n = hashes.len();
-
-        // Threshold 2: too strict, should NOT group
-        let mut parent_strict: Vec<usize> = (0..n).collect();
-        for i in 0..n {
-            for j in (i + 1)..n {
-                if hamming_distance(hashes[i], hashes[j]) <= 2 {
-                    union(&mut parent_strict, i, j);
-                }
-            }
-        }
-        assert_ne!(find(&mut parent_strict, 0), find(&mut parent_strict, 1));
-
-        // Threshold 4: loose enough, should group
-        let mut parent_loose: Vec<usize> = (0..n).collect();
-        for i in 0..n {
-            for j in (i + 1)..n {
-                if hamming_distance(hashes[i], hashes[j]) <= 4 {
-                    union(&mut parent_loose, i, j);
-                }
-            }
-        }
-        assert_eq!(find(&mut parent_loose, 0), find(&mut parent_loose, 1));
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Union-Find (for grouping similar videos)
-// ---------------------------------------------------------------------------
-
-fn find(parent: &mut [usize], mut x: usize) -> usize {
-    while parent[x] != x {
-        parent[x] = parent[parent[x]]; // path compression (halving)
-        x = parent[x];
-    }
-    x
-}
-
-fn union(parent: &mut [usize], x: usize, y: usize) {
-    let px = find(parent, x);
-    let py = find(parent, y);
-    if px != py {
-        parent[px] = py;
-    }
 }
 
 // ---------------------------------------------------------------------------
 // Frame extraction via ffmpeg
 // ---------------------------------------------------------------------------
 
+/// `seek` ちょうどのフレームを取り出す。取り出せなければ先頭のフレームにする
 async fn extract_frame_with_ffmpeg(
     video_path: &str,
     ffmpeg_path: &str,
+    seek: Option<f64>,
 ) -> Result<DynamicImage, String> {
     // Deterministic temp filename based on path
     let name_hash = video_path
@@ -416,47 +319,31 @@ async fn extract_frame_with_ffmpeg(
         .iter()
         .fold(0u64, |h, &b| h.wrapping_mul(31).wrapping_add(b as u64));
     let tmp = std::env::temp_dir().join(format!("phash_{:016x}.jpg", name_hash));
+    let tmp_arg = tmp.to_str().ok_or("invalid tmp path")?;
 
-    // Try seeking to 10 s first; some short videos may fail here
-    let status = crate::commands::utils::background_command(ffmpeg_path)
-        .args([
-            "-y",
-            "-ss", "00:00:10",
-            "-i", video_path,
-            "-frames:v", "1",
-            "-vf", "scale=64:64:force_original_aspect_ratio=disable",
-            "-q:v", "5",
-            tmp.to_str().ok_or("invalid tmp path")?,
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await
-        .map_err(|e| e.to_string())?;
-
-    if !status.success()
-        || !tmp.exists()
-        || tmp.metadata().map(|m| m.len() == 0).unwrap_or(true)
-    {
-        // Fallback: extract from beginning
-        let status2 = crate::commands::utils::background_command(ffmpeg_path)
-            .args([
-                "-y",
-                "-i", video_path,
-                "-frames:v", "1",
-                "-vf", "scale=64:64:force_original_aspect_ratio=disable",
-                "-q:v", "5",
-                tmp.to_str().ok_or("invalid tmp path")?,
-            ])
+    let mut extracted = false;
+    for ss in seek.into_iter().map(Some).chain([None]) {
+        let mut cmd = crate::commands::utils::background_command(ffmpeg_path);
+        cmd.arg("-y");
+        if let Some(ss) = ss {
+            cmd.args(["-ss", &ss.to_string()]);
+        }
+        let status = cmd
+            .args(["-i", video_path, "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "2", tmp_arg])
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .await
             .map_err(|e| e.to_string())?;
-
-        if !status2.success() {
-            return Err("ffmpeg frame extraction failed".to_string());
+        if status.success() && tmp.metadata().is_ok_and(|m| m.len() > 0) {
+            extracted = true;
+            break;
         }
+    }
+    if !extracted {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err("ffmpeg frame extraction failed".to_string());
     }
 
     let result = tokio::task::spawn_blocking({
@@ -539,8 +426,17 @@ pub async fn db_get_videos_without_phash(
         .map_err(|e| e.to_string())
 }
 
-/// Compute the pHash for a single video and persist it to the DB.
-/// Uses an existing thumbnail image when available to avoid spawning ffmpeg.
+/// 画像ファイルを読む。無い・読めないときは None
+async fn open_image(path: &str) -> Option<DynamicImage> {
+    let path = std::path::PathBuf::from(path);
+    tokio::task::spawn_blocking(move || image::open(&path).ok()).await.ok().flatten()
+}
+
+/// 1 本の pHash を計算して保存する。
+///
+/// 動画はサムネイルを使わず、決まった位置のフレームを取り出して計算する。サムネイルはキーフレームから
+/// 作るので、同じ内容でも変換してキーフレームの位置が変わると別の場面になり、似た動画として見つからない。
+/// 画像はサムネイル (無ければ元の画像) から計算する
 #[tauri::command]
 pub async fn db_compute_video_phash(
     db_state: tauri::State<'_, DbState>,
@@ -553,43 +449,33 @@ pub async fn db_compute_video_phash(
         return Err("File not found".to_string());
     }
 
-    // Prefer existing thumbnail — no ffmpeg needed
-    let img_from_thumb: Option<DynamicImage> = if let Some(ref thumb) = thumbnail_path {
-        if !thumb.is_empty() {
-            let tp = std::path::Path::new(thumb).to_path_buf();
-            if tp.exists() {
-                tokio::task::spawn_blocking(move || image::open(&tp).ok())
-                    .await
-                    .unwrap_or(None)
-            } else {
-                None
-            }
-        } else {
-            None
+    let (media_type, duration): (String, Option<f64>) = db_state
+        .conn_read()?
+        .query_row("SELECT media_type, duration FROM videos WHERE id = ?1", [video_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let ffmpeg_path = app_settings.lock().map_err(|e| e.to_string())?.ffmpeg_path.clone();
+    let seek = representative_seek(duration);
+    let thumbnail = thumbnail_path.filter(|t| !t.is_empty());
+
+    let img = if media_type == "video" {
+        match (extract_frame_with_ffmpeg(&video_path, &ffmpeg_path, seek).await, &thumbnail) {
+            (Ok(img), _) => img,
+            (Err(e), Some(t)) => open_image(t).await.ok_or(e)?,
+            (Err(e), None) => return Err(e),
         }
     } else {
-        None
-    };
-
-    let img = if let Some(img) = img_from_thumb {
-        img
-    } else {
-        // For image files, open directly without ffmpeg.
-        let path_clone = video_path.clone();
-        let img_direct = tokio::task::spawn_blocking(move || {
-            image::open(&path_clone).ok()
-        })
-        .await
-        .unwrap_or(None);
-
-        if let Some(img) = img_direct {
-            img
-        } else {
-            let ffmpeg_path = {
-                let s = app_settings.lock().map_err(|e| e.to_string())?;
-                s.ffmpeg_path.clone()
-            };
-            extract_frame_with_ffmpeg(&video_path, &ffmpeg_path).await?
+        let from_thumbnail = match &thumbnail {
+            Some(t) => open_image(t).await,
+            None => None,
+        };
+        match from_thumbnail {
+            Some(img) => img,
+            None => match open_image(&video_path).await {
+                Some(img) => img,
+                None => extract_frame_with_ffmpeg(&video_path, &ffmpeg_path, seek).await?,
+            },
         }
     };
 
@@ -605,79 +491,6 @@ pub async fn db_compute_video_phash(
     }
 
     Ok(hash_str)
-}
-
-/// Find groups of visually similar videos using pHash Hamming distance.
-/// `threshold` is the maximum Hamming distance (0–64) to consider two videos
-/// similar; a value of 8 works well in practice.
-#[tauri::command]
-pub async fn db_find_similar_videos(
-    db_state: tauri::State<'_, DbState>,
-    threshold: u32,
-) -> Result<Vec<Vec<SimilarVideo>>, String> {
-    let videos: Vec<SimilarVideo> = {
-        let conn = db_state.conn_read()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT v.id, v.path, v.title, v.thumbnail, v.duration, p.phash \
-                 FROM videos v JOIN media_phash p ON p.video_id = v.id \
-                 WHERE v.media_type = 'video'",
-            )
-            .map_err(|e| e.to_string())?;
-
-        let rows: Vec<SimilarVideo> = stmt
-            .query_map([], |row| {
-                Ok(SimilarVideo {
-                    id: row.get(0)?,
-                    path: row.get(1)?,
-                    title: row.get(2)?,
-                    thumbnail: row.get(3)?,
-                    duration: row.get(4)?,
-                    phash: row.get(5)?,
-                })
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        rows
-    };
-
-    tokio::task::spawn_blocking(move || {
-        let hashes: Vec<u64> = videos
-            .iter()
-            .map(|v| v.phash.parse().unwrap_or(0))
-            .collect();
-
-        let n = videos.len();
-        let mut parent: Vec<usize> = (0..n).collect();
-
-        for i in 0..n {
-            for j in (i + 1)..n {
-                if hamming_distance(hashes[i], hashes[j]) <= threshold {
-                    union(&mut parent, i, j);
-                }
-            }
-        }
-
-        let mut group_map: HashMap<usize, Vec<usize>> = HashMap::new();
-        for i in 0..n {
-            let root = find(&mut parent, i);
-            group_map.entry(root).or_default().push(i);
-        }
-
-        let mut result: Vec<Vec<SimilarVideo>> = group_map
-            .into_values()
-            .filter(|g| g.len() > 1)
-            .map(|group| group.iter().map(|&i| videos[i].clone()).collect())
-            .collect();
-
-        // Largest groups first
-        result.sort_by_key(|g| std::cmp::Reverse(g.len()));
-
-        result
-    })
-    .await
-    .map_err(|e| e.to_string())
 }
 
 /// Returns the stored pHash string for a video, or null if not yet computed.

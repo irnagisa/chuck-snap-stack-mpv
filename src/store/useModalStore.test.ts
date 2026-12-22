@@ -56,11 +56,13 @@ describe('Download modal', () => {
 });
 
 describe('Duplicates modal', () => {
-  it('openDuplicates / closeDuplicates toggles showDuplicates', () => {
+  it('openDuplicates は整理画面を重複の一覧から開き、openStorage は普通に開く', () => {
     useModalStore.getState().openDuplicates();
-    expect(useModalStore.getState().showDuplicates).toBe(true);
-    useModalStore.getState().closeDuplicates();
-    expect(useModalStore.getState().showDuplicates).toBe(false);
+    expect(useModalStore.getState()).toMatchObject({ showStorage: true, storageDuplicates: true });
+    useModalStore.getState().closeStorage();
+    expect(useModalStore.getState().showStorage).toBe(false);
+    useModalStore.getState().openStorage();
+    expect(useModalStore.getState()).toMatchObject({ showStorage: true, storageDuplicates: false });
   });
 });
 
@@ -178,7 +180,7 @@ describe('closeAll', () => {
     expect(s.showSettings).toBe(false);
     expect(s.showDownload).toBe(false);
     expect(s.showStats).toBe(false);
-    expect(s.showDuplicates).toBe(false);
+    expect(s.storageDuplicates).toBe(false);
     expect(s.showMissingFiles).toBe(false);
     expect(s.showQueuePanel).toBe(false);
     expect(s.showExport).toBe(false);

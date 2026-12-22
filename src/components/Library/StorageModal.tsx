@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
-import { AudioLines, CircleStop, Gauge, LoaderCircle, Shrink, Sparkles, Trash2, VolumeX } from "lucide-react";
+import { AudioLines, CircleStop, LoaderCircle, Shrink, Sparkles, Trash2, VolumeX } from "lucide-react";
 import { useLibraryStore } from "../../store/useLibraryStore";
 import { useTranscodeStore } from "../../store/useTranscodeStore";
 import { toast } from "../../store/useToastStore";
 import { formatFileSize } from "../../utils/time";
 import { Button, Checkbox, ConfirmDialog, Dialog, SegmentedControl, Select, useDialogClose } from "../ui";
-import { StorageAiModelsPanel } from "./StorageAiModelsPanel";
 import { StorageCandidateRow } from "./StorageCandidateRow";
 import { StorageDuplicates, suggestedIds } from "./StorageDuplicates";
 import { StorageLeftoversPanel } from "./StorageLeftoversPanel";
@@ -17,12 +16,13 @@ import { checkSilence } from "./silenceCheck";
 import { PHASH_CONCURRENCY, computePhash, type VideoForPhash } from "./phashCompute";
 import { beginForegroundCheck } from "../../lib/foregroundChecks";
 import { runPool } from "../../utils/runPool";
+import { throttleProgress } from "../../utils/throttleProgress";
+import { cancelDuplicateScan, findDuplicates } from "./duplicateScan";
+import { StorageProbeCheck, type ProbeSession } from "./StorageProbeCheck";
 import { TranscodeBatchDialog, type BatchKind } from "./TranscodeBatchDialog";
-import { OVERVIEW_CACHE_KEY, readStorageCache, writeStorageCache } from "./storageCache";
+import { DUPLICATES_CACHE_KEY, OVERVIEW_CACHE_KEY, readStorageCache, writeStorageCache } from "./storageCache";
 import {
-  bitrateKbps,
   freedBytes,
-  roundedSavingPercent,
   type CandidateKind,
   type CleanupCandidates,
   type CleanupItem,
@@ -31,7 +31,6 @@ import {
   type StorageOverview,
   type ThumbnailCleanupResult,
   type UncheckedVideo,
-  type UnprobedVideo,
 } from "./storageTypes";
 import modal from "./LibraryModal.module.css";
 import styles from "./StorageModal.module.css";
@@ -42,12 +41,6 @@ const CANDIDATE_LIMIT = 200;
 const SILENCE_CHUNK = 100;
 /** 無音の確認中、この件数ごとに一覧を読み直す */
 const SILENCE_REFRESH_EVERY = 20;
-/** 映像の情報 (ffprobe) を同時に調べる数。先頭を読むだけなので軽い */
-const PROBE_CONCURRENCY = 4;
-/** 映像の情報を調べている間、この件数ごとに一覧を読み直す */
-const PROBE_REFRESH_EVERY = 50;
-/** 減る割合の見積もりがこれ未満なら「あまり減らない」と出す (変換後に破棄される基準と同じ 15%) */
-const LOW_SAVING_RATIO = 0.15;
 /** 拡張子の内訳で個別に出す件数 (残りは「その他」にまとめる) */
 const EXTENSION_ROWS = 8;
 
@@ -90,6 +83,21 @@ const candidatesCache = new Map<string, CleanupCandidates>();
 const dupesCache = new Map<string, DuplicateGroups>();
 const cacheKey = (k: CandidateKind, dir: string) => `${k}\n${dir}`;
 
+/** 重複の前回の結果を次に起動したときのために取っておくファイル数の上限 (localStorage の容量を使い切らないため) */
+const DUPES_PERSIST_ITEMS = 2000;
+
+/** 重複の前回の結果。フォルダで絞っていないものは、アプリを閉じても残してある */
+function cachedDuplicates(dir: string): DuplicateGroups | null {
+  return dupesCache.get(cacheKey("duplicates", dir)) ?? (dir ? null : readStorageCache<DuplicateGroups>(DUPLICATES_CACHE_KEY));
+}
+
+function cacheDuplicates(dir: string, result: DuplicateGroups): void {
+  dupesCache.set(cacheKey("duplicates", dir), result);
+  if (!dir && result.groups.reduce((n, g) => n + g.items.length, 0) <= DUPES_PERSIST_ITEMS) {
+    writeStorageCache(DUPLICATES_CACHE_KEY, result);
+  }
+}
+
 const MEDIA_LABEL: Record<string, string> = {
   video: "storage.mediaVideo",
   audio: "storage.mediaAudio",
@@ -125,6 +133,8 @@ function SizeBars({ items }: { items: { label: string; bytes: number; count: num
 }
 
 interface Props {
+  /** 最初に出す整理候補の種類。渡すと、その一覧までスクロールして開く */
+  initialKind?: CandidateKind;
   onClose: () => void;
 }
 
@@ -132,7 +142,7 @@ interface Props {
  * ストレージの使用状況と整理
  * (容量の内訳・サムネイルの掃除・ゴミ箱と退避フォルダ・整理候補のゴミ箱移動・重複の整理・まとめて AV1 変換)
  */
-export function StorageModal({ onClose }: Props) {
+export function StorageModal({ initialKind, onClose }: Props) {
   const { t } = useTranslation();
   const removeMultiple = useLibraryStore((s) => s.removeMultiple);
   const generateThumbnails = useLibraryStore((s) => s.generateThumbnails);
@@ -145,7 +155,7 @@ export function StorageModal({ onClose }: Props) {
   /** 出しているのが今回集計した結果。前回の結果のうちは、それを元にした操作 (削除など) をさせない */
   const [overviewFresh, setOverviewFresh] = useState(false);
   const [overviewError, setOverviewError] = useState<string | null>(null);
-  const [kind, setKind] = useState<CandidateKind>("large");
+  const [kind, setKind] = useState<CandidateKind>(initialKind ?? "large");
   /** 種別・拡張子の内訳をどのドライブで出すか */
   const [scope, setScope] = useState<string>(SCOPE_ALL);
   /** 整理候補を絞るフォルダ ("" = すべて) */
@@ -159,7 +169,7 @@ export function StorageModal({ onClose }: Props) {
   const [candidatesStale, setCandidatesStale] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [cleaningThumbs, setCleaningThumbs] = useState(false);
-  /** ゴミ箱・AI モデル・残りファイルのパネルで削除中 */
+  /** ゴミ箱・残りファイルのパネルで削除中 */
   const [panelBusy, setPanelBusy] = useState(false);
   const [trashing, setTrashing] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -172,8 +182,6 @@ export function StorageModal({ onClose }: Props) {
   const [silenceProgress, setSilenceProgress] = useState<{ done: number; total: number } | null>(null);
   /** 止めるボタンを押し、いま調べている分の終わりを待っている */
   const [silenceStopping, setSilenceStopping] = useState(false);
-  /** 高ビットレートの一覧で、映像の情報を調べている間の進み具合 */
-  const [probeProgress, setProbeProgress] = useState<{ done: number; total: number } | null>(null);
   const dialog = useDialogClose(onClose, { locked: trashing || cleaningThumbs || panelBusy });
 
   /** 無音の確認中に別の種類へ切り替えたら、その一覧を無音の一覧で上書きしない */
@@ -187,18 +195,13 @@ export function StorageModal({ onClose }: Props) {
   /** 閉じたら pHash の計算・無音の確認を止める */
   const phashCancelled = useRef(false);
   const silenceCancelled = useRef(false);
-  const probeCancelled = useRef(false);
-  /** 映像の情報を読めなかった動画 (この画面では試し直さない) */
-  const probeFailed = useRef(new Set<number>());
-  /** 高ビットレートの一覧を開いたときの自動の確認は、画面を開いている間に 1 回だけ */
-  const probeAutoStarted = useRef(false);
+  const [probeSession] = useState<ProbeSession>(() => ({ failed: new Set(), stopped: false }));
   /** 閉じたあとは一覧の読み直しや通知をしない (止めるボタンとは分ける) */
   const silenceUnmounted = useRef(false);
   useEffect(
     () => () => {
       phashCancelled.current = true;
       silenceCancelled.current = true;
-      probeCancelled.current = true;
       silenceUnmounted.current = true;
     },
     [],
@@ -222,8 +225,8 @@ export function StorageModal({ onClose }: Props) {
     setCandidatesLoading(true);
     try {
       if (k === "duplicates") {
-        const result = await invoke<DuplicateGroups>("get_duplicate_groups", { dir: dir || null });
-        dupesCache.set(cacheKey(k, dir), result);
+        const result = await findDuplicates(dir);
+        cacheDuplicates(dir, result);
         if (seq === loadSeq.current) setDupes(result);
       } else {
         const result = await invoke<CleanupCandidates>("get_cleanup_candidates", {
@@ -236,11 +239,11 @@ export function StorageModal({ onClose }: Props) {
       }
       if (seq === loadSeq.current) setCandidatesStale(false);
     } catch (e) {
-      if (seq === loadSeq.current) {
-        setCandidates(null);
-        setDupes(null);
-        setCandidatesStale(false);
-      }
+      // 途中で止めた・別の一覧に切り替えた分は知らせない
+      if (seq !== loadSeq.current) return;
+      setCandidates(null);
+      setDupes(null);
+      setCandidatesStale(false);
       toast.error(t("storage.candidatesError", { error: errorText(e) }));
     } finally {
       if (seq === loadSeq.current) setCandidatesLoading(false);
@@ -254,13 +257,35 @@ export function StorageModal({ onClose }: Props) {
   useEffect(() => {
     // 前の種類の一覧・基準日数を出したままにしない (同じ種類・フォルダの前回の一覧があれば、読み直すまで出しておく)
     const cachedList = kind === "duplicates" ? undefined : candidatesCache.get(cacheKey(kind, activeDir));
-    const cachedDupes = kind === "duplicates" ? dupesCache.get(cacheKey(kind, activeDir)) : undefined;
+    const cachedDupes = kind === "duplicates" ? cachedDuplicates(activeDir) : undefined;
     setCandidates(cachedList ?? null);
     setDupes(cachedDupes ?? null);
     setCandidatesStale(!!(cachedList || cachedDupes));
     setSelected(new Set());
     loadCandidates(kind);
+    return () => {
+      // 切り替えた・閉じたら、読み込み中の結果は使わない。重複は時間がかかるので止める
+      loadSeq.current++;
+      if (kind === "duplicates") cancelDuplicateScan();
+    };
   }, [kind, activeDir, loadCandidates]);
+
+  const reloadHighBitrate = useCallback(() => void loadCandidates("highBitrate"), [loadCandidates]);
+
+  /**
+   * 一覧を指定して開いたときは、そこまでスクロールしておく。
+   * 上の内訳や一覧は後から読み込まれて高さが変わるので、済むか、触られるまで合わせ直す
+   */
+  const candidatesRef = useRef<HTMLElement>(null);
+  const followCandidates = useRef(initialKind != null);
+  const stopFollowing = () => {
+    followCandidates.current = false;
+  };
+  useEffect(() => {
+    if (!followCandidates.current) return;
+    candidatesRef.current?.scrollIntoView({ block: "start" });
+    if ((overviewFresh || overviewError) && !candidatesLoading) followCandidates.current = false;
+  }, [overview, overviewFresh, overviewError, dupes, loadedCandidates, candidatesLoading]);
 
   /**
    * 一覧を読み直さずにすぐ外す動画。変換をこの画面から始める高ビットレート・無音の一覧だけ
@@ -376,9 +401,9 @@ export function StorageModal({ onClose }: Props) {
       await runPool(pending, async (v) => void (await computePhash(v)), {
         concurrency: PHASH_CONCURRENCY,
         isCancelled: () => phashCancelled.current,
-        onProgress: (done, total) => {
+        onProgress: throttleProgress((done, total) => {
           if (!phashCancelled.current) setPhashProgress({ done, total });
-        },
+        }),
       });
     } catch (e) {
       toast.error(t("storage.candidatesError", { error: errorText(e) }));
@@ -401,12 +426,13 @@ export function StorageModal({ onClose }: Props) {
         dir: dirRef.current || null,
       });
       setSilenceProgress({ done: 0, total: pending.length });
+      const report = throttleProgress((done, total) => setSilenceProgress({ done, total }));
       const result = await checkSilence(
         pending.map((v) => v.id),
         {
           isCancelled: () => silenceCancelled.current,
           onProgress: (done, total) => {
-            setSilenceProgress({ done, total });
+            report(done, total);
             if (done - lastRefresh >= SILENCE_REFRESH_EVERY && !silenceUnmounted.current && kindRef.current === "silentAudio") {
               lastRefresh = done;
               void loadCandidates("silentAudio");
@@ -426,58 +452,6 @@ export function StorageModal({ onClose }: Props) {
     }
     if (!silenceUnmounted.current && kindRef.current === "silentAudio") await loadCandidates("silentAudio");
   };
-
-  // ── 高ビットレート: 映像の情報を調べて、減る割合を見積もれるようにする ───
-
-  const handleProbe = useCallback(async () => {
-    probeCancelled.current = false;
-    const end = beginForegroundCheck();
-    try {
-      const pending = (await invoke<UnprobedVideo[]>("get_videos_without_probe", { limit: null, dir: dirRef.current || null })).filter(
-        (v) => !probeFailed.current.has(v.id),
-      );
-      if (pending.length === 0) return;
-      setProbeProgress({ done: 0, total: pending.length });
-      let lastRefresh = 0;
-      await runPool(
-        pending,
-        async (v) => {
-          try {
-            await invoke("probe_video_info", { videoId: v.id });
-          } catch (e) {
-            probeFailed.current.add(v.id);
-            console.debug("[StorageModal] probe_video_info:", v.id, e);
-          }
-        },
-        {
-          concurrency: PROBE_CONCURRENCY,
-          isCancelled: () => probeCancelled.current,
-          onProgress: (done, total) => {
-            if (silenceUnmounted.current) return;
-            setProbeProgress({ done, total });
-            if (done - lastRefresh >= PROBE_REFRESH_EVERY && kindRef.current === "highBitrate") {
-              lastRefresh = done;
-              void loadCandidates("highBitrate");
-            }
-          },
-        },
-      );
-    } catch (e) {
-      if (!silenceUnmounted.current) toast.error(t("storage.candidatesError", { error: errorText(e) }));
-    } finally {
-      end();
-      if (!silenceUnmounted.current) setProbeProgress(null);
-    }
-    if (!silenceUnmounted.current && kindRef.current === "highBitrate") await loadCandidates("highBitrate");
-  }, [loadCandidates, t]);
-
-  // 高ビットレートの一覧を開いたら、まだ調べていない分を自動で調べる (ffprobe は先頭を読むだけで軽い)
-  const unprobedCount = kind === "highBitrate" ? (candidates?.uncheckedCount ?? 0) : 0;
-  useEffect(() => {
-    if (unprobedCount === 0 || probeAutoStarted.current) return;
-    probeAutoStarted.current = true;
-    void handleProbe();
-  }, [unprobedCount, handleProbe]);
 
   // ── 整理候補の選択とゴミ箱移動 ──────────────────────────────────────────
 
@@ -501,14 +475,15 @@ export function StorageModal({ onClose }: Props) {
   /** 一覧の選択・確認の操作をさせない (前回の一覧を出している間も) */
   const listDisabled = busy || candidatesStale;
 
-  const toggle = (id: number, on: boolean) => {
+  // 行のメモ化が効くよう、描き直しても同じ関数を渡す
+  const toggle = useCallback((id: number, on: boolean) => {
     setSelected((prev) => {
       const next = new Set(prev);
       if (on) next.add(id);
       else next.delete(id);
       return next;
     });
-  };
+  }, []);
 
   const toggleAll = () => {
     setSelected(allChecked ? new Set() : new Set(items.map((i) => i.id)));
@@ -558,7 +533,6 @@ export function StorageModal({ onClose }: Props) {
         sub: thumbnails ? t("storage.itemsCount", { count: thumbnails.fileCount }) : PENDING,
       },
       { label: t("storage.summaryDatabase"), value: overview ? formatFileSize(overview.databaseBytes) : PENDING },
-      { label: t("storage.summaryAiModel"), value: overview ? formatFileSize(overview.aiModelBytes) : PENDING },
     ];
     const panelDisabled = trashing || panelBusy || !overviewFresh;
     return (
@@ -663,16 +637,6 @@ export function StorageModal({ onClose }: Props) {
           onBusyChange={setPanelBusy}
           onDeleted={loadOverview}
         />
-
-        {overview && overview.aiModels.length > 0 && (
-          <StorageAiModelsPanel
-            models={overview.aiModels}
-            aiEnabled={overview.aiEnabled}
-            disabled={panelDisabled}
-            onBusyChange={setPanelBusy}
-            onRemoved={loadOverview}
-          />
-        )}
       </div>
     );
   };
@@ -726,71 +690,11 @@ export function StorageModal({ onClose }: Props) {
     );
   };
 
-  /** 高ビットレートの一覧の上に出す、映像の情報を調べている進み具合 (または調べていない動画の案内) */
-  const renderProbeCheck = () => {
-    if (kind !== "highBitrate" || (unprobedCount === 0 && !probeProgress)) return null;
-    return (
-      <div className={modal.callout}>
-        <div className={styles.calloutBody}>
-          <span>
-            {probeProgress
-              ? t("storage.probeProgress", probeProgress)
-              : t("storage.probeUnchecked", { count: unprobedCount })}
-          </span>
-          {probeProgress ? (
-            <Button variant="secondary" size="sm" onClick={() => {
-                probeCancelled.current = true;
-              }}>
-              <CircleStop aria-hidden />
-              {t("storage.silenceStop")}
-            </Button>
-          ) : (
-            <Button variant="soft" size="sm" disabled={busy} onClick={() => void handleProbe()}>
-              <Gauge aria-hidden />
-              {t("storage.probeCheck")}
-            </Button>
-          )}
-        </div>
-      </div>
-    );
-  };
-
-  const savingMeta = (item: CleanupItem) => {
-    const kbps = bitrateKbps(item);
-    const ratio = item.savingRatio;
-    return (
-      <>
-        {kbps != null && <span>· {t("storage.bitrate", { mbps: (kbps / 1000).toFixed(1) })}</span>}
-        {ratio != null && (
-          <span className={ratio >= LOW_SAVING_RATIO ? styles.savingHigh : undefined}>
-            ·{" "}
-            {ratio >= LOW_SAVING_RATIO
-              ? t("storage.savingEstimate", { percent: roundedSavingPercent(ratio) })
-              : t("storage.savingLow")}
-          </span>
-        )}
-      </>
-    );
-  };
-
-  const silentMeta = (item: CleanupItem) => {
-    const count = item.silentStreams?.length ?? 0;
-    if (count === 0) return null;
-    return (
-      <span>
-        · {t("storage.silentTracks", { count })}
-        {item.silentSampled && <> ({t("storage.silentSampled")})</>}
-        {(item.silentBytes ?? 0) > 0 && <> · {t("storage.silentFreed", { size: formatFileSize(item.silentBytes ?? 0) })}</>}
-      </span>
-    );
-  };
-
   const renderList = () => {
     if (!candidates || items.length === 0) {
       return (
         <>
           {renderSilenceCheck()}
-          {renderProbeCheck()}
           <div className={modal.status}>{t("storage.candidatesEmpty")}</div>
         </>
       );
@@ -798,7 +702,6 @@ export function StorageModal({ onClose }: Props) {
     return (
       <>
       {renderSilenceCheck()}
-      {renderProbeCheck()}
       <div className={modal.panel}>
         <label className={modal.panelHead}>
           <Checkbox checked={headChecked} onCheckedChange={toggleAll} disabled={listDisabled} />
@@ -816,7 +719,7 @@ export function StorageModal({ onClose }: Props) {
             checked={selected.has(item.id)}
             onToggle={toggle}
             disabled={listDisabled}
-            extraMeta={kind === "silentAudio" ? silentMeta(item) : kind === "highBitrate" ? savingMeta(item) : null}
+            detail={kind === "silentAudio" ? "silent" : kind === "highBitrate" ? "saving" : undefined}
           />
         ))}
       </div>
@@ -837,6 +740,12 @@ export function StorageModal({ onClose }: Props) {
     if (kind !== "duplicates") return renderList();
     if (!dupes) return <div className={modal.status}>{t("storage.candidatesEmpty")}</div>;
     return (
+      <>
+      {candidatesStale && candidatesLoading && (
+        <p className={modal.callout} role="status">
+          {t("storage.dupStale")}
+        </p>
+      )}
       <StorageDuplicates
         data={dupes}
         selected={selected}
@@ -847,6 +756,7 @@ export function StorageModal({ onClose }: Props) {
         phashProgress={phashProgress}
         disabled={listDisabled}
       />
+      </>
     );
   };
 
@@ -929,10 +839,15 @@ export function StorageModal({ onClose }: Props) {
           </>
         }
       >
-        <div className={styles.root}>
+        <div
+          className={styles.root}
+          onWheelCapture={stopFollowing}
+          onPointerDownCapture={stopFollowing}
+          onKeyDownCapture={stopFollowing}
+        >
           {renderOverview()}
 
-          <section className={styles.candidates}>
+          <section ref={candidatesRef} className={styles.candidates}>
             <div className={styles.candidatesHead}>
               <h3 className={styles.heading}>{t("storage.candidatesHeading")}</h3>
               <SegmentedControl
@@ -968,6 +883,16 @@ export function StorageModal({ onClose }: Props) {
             </p>
             {kind === "highBitrate" && <p className={modal.note}>{t("storage.savingDisclaimer")}</p>}
             {kind === "duplicates" && activeDir && <p className={modal.note}>{t("storage.dirDupNote")}</p>}
+            {kind === "highBitrate" && (
+              <StorageProbeCheck
+                key={activeDir}
+                dir={activeDir}
+                uncheckedCount={candidates?.uncheckedCount ?? 0}
+                disabled={busy}
+                session={probeSession}
+                onChecked={reloadHighBitrate}
+              />
+            )}
             {renderCandidates()}
           </section>
         </div>

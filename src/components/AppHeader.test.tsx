@@ -96,10 +96,23 @@ describe('AppHeader', () => {
     expect(onPickDir).toHaveBeenCalledOnce();
   });
 
+  it('IME の変換の始まりと終わりを知らせ、確定した値を渡す', () => {
+    const onSearchChange = vi.fn();
+    const onSearchCompositionChange = vi.fn();
+    render(<AppHeader {...defaultProps({ onSearchChange, onSearchCompositionChange })} />);
+    const input = screen.getByPlaceholderText('名前・タグ・カテゴリで検索...');
+    fireEvent.compositionStart(input);
+    expect(onSearchCompositionChange).toHaveBeenLastCalledWith(true);
+    // 確定したときの値 (WebKit は確定の input より先に compositionend を送る)
+    fireEvent.compositionEnd(input, { target: { value: '猫' } });
+    expect(onSearchCompositionChange).toHaveBeenLastCalledWith(false);
+    expect(onSearchChange).toHaveBeenLastCalledWith('猫');
+  });
+
   it('search input calls onSearchChange on change', () => {
     const onSearchChange = vi.fn();
     render(<AppHeader {...defaultProps({ onSearchChange })} />);
-    const input = screen.getByPlaceholderText('ファイルを検索...');
+    const input = screen.getByPlaceholderText('名前・タグ・カテゴリで検索...');
     fireEvent.change(input, { target: { value: 'cat' } });
     expect(onSearchChange).toHaveBeenCalledWith('cat');
   });
@@ -151,7 +164,7 @@ describe('AppHeader', () => {
 
   it('clicking the duplicates button calls openDuplicates', () => {
     render(<AppHeader {...defaultProps()} />);
-    fireEvent.click(screen.getByRole('button', { name: '重複動画を検出' }));
+    fireEvent.click(screen.getByRole('button', { name: '重複の整理' }));
     expect(mockOpenDuplicates).toHaveBeenCalledOnce();
   });
 });

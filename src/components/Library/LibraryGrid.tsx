@@ -297,6 +297,9 @@ const VideoCard = memo(function VideoCard({
   );
 });
 
+/** タグのない動画に渡す空の配列 (毎回作ると memo が効かない) */
+const NO_TAGS: Tag[] = [];
+
 export interface LibraryViewHandle {
   scrollToId: (id: number) => void;
 }
@@ -384,6 +387,9 @@ export const LibraryGrid = forwardRef<LibraryViewHandle, Props>(function Library
   const lastSelectedIdxRef = useRef<number | null>(null);
   const selectedIdsRef = useRef(selectedIds);
   useEffect(() => { selectedIdsRef.current = selectedIds; }, [selectedIds]);
+  // handleCheckbox を作り直さない (カードの memo を保つ) ために ref で読む
+  const videosRef = useRef(videos);
+  useEffect(() => { videosRef.current = videos; }, [videos]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [columns, setColumns] = useState(4);
 
@@ -458,7 +464,7 @@ export const LibraryGrid = forwardRef<LibraryViewHandle, Props>(function Library
       const from = Math.min(lastSelectedIdxRef.current, idx);
       const to = Math.max(lastSelectedIdxRef.current, idx);
       for (let i = from; i <= to; i++) {
-        next.add(videos[i].id);
+        next.add(videosRef.current[i].id);
       }
     } else {
       if (next.has(video.id)) {
@@ -470,7 +476,7 @@ export const LibraryGrid = forwardRef<LibraryViewHandle, Props>(function Library
     }
 
     onSelectionChange(next);
-  }, [videos, onSelectionChange]);
+  }, [onSelectionChange]);
 
   const handleContextMenu = useCallback((e: React.MouseEvent, video: Video) => {
     setContextMenu({ video, x: e.clientX, y: e.clientY });
@@ -508,7 +514,7 @@ export const LibraryGrid = forwardRef<LibraryViewHandle, Props>(function Library
                           isPlaying={v.id === currentVideoId}
                           isSelected={selectedIds.has(v.id)}
                           isDetailVideo={v.id === (detailVideoId ?? null)}
-                          tags={videoTags[v.id] ?? []}
+                          tags={videoTags[v.id] ?? NO_TAGS}
                           category={v.category_id != null ? categoryMap[v.category_id] : null}
                           group={videoGroups[v.id]}
                           stacked={collapseGroups}

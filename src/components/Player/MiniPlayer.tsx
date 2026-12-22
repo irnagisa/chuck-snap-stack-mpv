@@ -1,14 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useRef, useState } from 'react';
 import { useTranslation } from "react-i18next";
 import { useShallow } from 'zustand/shallow';
+import { invoke } from '@tauri-apps/api/core';
+import type { Video } from '../../types';
 import { usePlayerStore } from '../../store/usePlayerStore';
 import { useTagStore } from '../../store/useTagStore';
 import { useLibraryStore } from '../../store/useLibraryStore';
+import { BulkMoveDirModal } from '../Library/BulkMoveDirModal';
+import { DeleteVideoModal } from '../Library/DeleteVideoModal';
+import { ToastContainer } from '../common/ToastContainer';
 import { TagBadge, tagColorStyle } from '../Library/TagBadge';
 import { VideoOrganizerPanel } from '../common/VideoOrganizerPanel';
 import { formatTime } from '../../utils/time';
 import {
-  Maximize2, PanelBottomClose, PanelBottomOpen, Pause, Play, SkipBack, SkipForward, Star, X,
+  FolderInput, Maximize2, PanelBottomClose, PanelBottomOpen, Pause, Play, SkipBack, SkipForward, Star, Trash2, X,
 } from "lucide-react";
 import { Button, Slider } from "../ui";
 import styles from './MiniPlayer.module.css';
@@ -18,7 +23,7 @@ export function MiniPlayer() {
   const {
     currentVideo, playbackTime, duration, isPaused,
     queue, queueIndex, isMiniPlayer, miniPlayerSize,
-    pauseResume, seekTo, quit, playNext, playPrev, toggleMiniPlayer, setMiniPlayerSize, patchVideoFields,
+    pauseResume, seekTo, quit, playNext, playPrev, toggleMiniPlayer, setMiniPlayerSize, patchVideoFields, dropRemovedVideo,
   } = usePlayerStore(useShallow((s) => ({
     currentVideo: s.currentVideo,
     playbackTime: s.playbackTime,
@@ -36,6 +41,7 @@ export function MiniPlayer() {
     toggleMiniPlayer: s.toggleMiniPlayer,
     setMiniPlayerSize: s.setMiniPlayerSize,
     patchVideoFields: s.patchVideoFields,
+    dropRemovedVideo: s.dropRemovedVideo,
   })));
 
   const { videoTags, categories, fetchVideoTags } = useTagStore(useShallow((s) => ({
@@ -48,9 +54,14 @@ export function MiniPlayer() {
     updateVideo: s.updateVideo,
   })));
 
+  // 編集欄は作り直しが重いので、動画名とボタンの反応より後回しにする
+  const organizerVideo = useDeferredValue(currentVideo);
+
   const isDraggingSeek = useRef(false);
   const [localSeek, setLocalSeek] = useState(0);
   const [localRating, setLocalRating] = useState(0);
+  /** 開いている削除・移動のダイアログ。途中で次の動画に進んでも、押したときの動画を対象にする */
+  const [action, setAction] = useState<{ kind: 'delete' | 'move'; video: Video } | null>(null);
 
   useEffect(() => {
     if (!isDraggingSeek.current) setLocalSeek(playbackTime);
@@ -87,6 +98,28 @@ export function MiniPlayer() {
     setLocalRating(next);
     await updateVideo(currentVideo.id, { rating: next });
     patchVideoFields(currentVideo.id, { rating: next });
+  };
+
+  // 小サイズのままではダイアログが収まらないので、開いている間だけウィンドウを広げる (覚えている大きさは変えない)
+  const resizeForAction = (size: 'compact' | 'medium') => {
+    const s = usePlayerStore.getState();
+    if (!s.isMiniPlayer || s.miniPlayerSize !== 'compact') return;
+    invoke('set_mini_player_size', { size }).catch((e: unknown) => {
+      console.error('[MiniPlayer] set_mini_player_size 失敗:', e);
+    });
+  };
+  const openAction = (kind: 'delete' | 'move') => {
+    if (!currentVideo) return;
+    resizeForAction('medium');
+    setAction({ kind, video: currentVideo });
+  };
+  const closeAction = () => {
+    setAction(null);
+    resizeForAction('compact');
+  };
+  const handleRemoved = async (videoId: number) => {
+    await dropRemovedVideo(videoId);
+    closeAction();
   };
 
   const sizeLabel = isMedium ? t('player.miniPlayerCompact') : t('player.miniPlayerMedium');
@@ -182,6 +215,26 @@ export function MiniPlayer() {
         <Button
           variant="ghost"
           size="icon-sm"
+          aria-label={t('player.moveFile')}
+          onClick={() => openAction('move')}
+          disabled={!currentVideo}
+          title={t('player.moveFile')}
+        >
+          <FolderInput aria-hidden />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={t('player.deleteFile')}
+          onClick={() => openAction('delete')}
+          disabled={!currentVideo}
+          title={t('player.deleteFile')}
+        >
+          <Trash2 aria-hidden />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
           aria-label={t('player.endPlayback')}
           onClick={quit}
           title={t('player.endPlayback')}
@@ -192,9 +245,9 @@ export function MiniPlayer() {
 
       {/* 評価・カテゴリ・タグ */}
       <div className={styles.info}>
-        {isMedium && currentVideo ? (
+        {isMedium && currentVideo && organizerVideo ? (
           // 中サイズ: 評価・カテゴリ・タグを編集できる
-          <VideoOrganizerPanel key={currentVideo.id} video={currentVideo} dense />
+          <VideoOrganizerPanel key={organizerVideo.id} video={organizerVideo} dense />
         ) : (
           <>
             {/* 評価 (星はボタンの見た目ではないクリック要素) */}
@@ -231,6 +284,25 @@ export function MiniPlayer() {
           </>
         )}
       </div>
+
+      {action?.kind === 'delete' && (
+        <DeleteVideoModal
+          video={action.video}
+          onClose={closeAction}
+          onRemoved={() => void handleRemoved(action.video.id)}
+        />
+      )}
+      {action?.kind === 'move' && (
+        <BulkMoveDirModal
+          videoIds={[action.video.id]}
+          sourceVideos={[action.video]}
+          onMoved={(id, path) => patchVideoFields(id, { path })}
+          onClose={closeAction}
+          onDone={closeAction}
+        />
+      )}
+      {/* ミニプレイヤーでは普段トーストを出さないが、削除・移動の失敗は見えないと困る */}
+      {action && <ToastContainer />}
     </div>
   );
 }

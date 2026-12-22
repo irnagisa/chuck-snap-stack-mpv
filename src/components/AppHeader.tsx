@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { memo, useId, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { motion } from "motion/react";
 import {
@@ -33,6 +33,8 @@ interface Props {
   useDirAsCategory: boolean;
   onMainViewChange: (view: MainView) => void;
   onSearchChange: (v: string) => void;
+  /** IME で変換している間は true (検索を待たせる) */
+  onSearchCompositionChange?: (composing: boolean) => void;
   onSearchClear: () => void;
   onPickDir: () => void;
   onUseDirAsCategoryChange: (v: boolean) => void;
@@ -43,12 +45,13 @@ const NAV_ITEMS: { view: MainView; label: string; icon: ReactNode }[] = [
   { view: "library", label: "ライブラリ", icon: <Library aria-hidden /> },
 ];
 
-export function AppHeader({
+export const AppHeader = memo(function AppHeader({
   mainView,
   searchInput,
   useDirAsCategory,
   onMainViewChange,
   onSearchChange,
+  onSearchCompositionChange,
   onSearchClear,
   onPickDir,
   onUseDirAsCategoryChange,
@@ -127,8 +130,15 @@ export function AppHeader({
         icon={<Search />}
         value={searchInput}
         onChange={(e) => onSearchChange(e.target.value)}
+        onCompositionStart={() => onSearchCompositionChange?.(true)}
+        // WebKit は確定の input より先に compositionend を送るので、ここでも値を渡す
+        onCompositionEnd={(e) => {
+          onSearchChange(e.currentTarget.value);
+          onSearchCompositionChange?.(false);
+        }}
         onClear={onSearchClear}
         placeholder={t("app.searchPlaceholder")}
+        title={t("app.searchHint")}
         disabled={!isDbReady}
       />
 
@@ -171,4 +181,4 @@ export function AppHeader({
       </div>
     </header>
   );
-}
+});

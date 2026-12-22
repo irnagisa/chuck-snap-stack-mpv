@@ -63,11 +63,11 @@ chuck-snap-stack/
 │   └── App.tsx
 ├── src-tauri/                  # Rust/Tauri バックエンド
 │   ├── src/
-│   │   ├── commands/           # Tauri コマンド (146 個)
-│   │   │   ├── library.rs      # メディアファイル操作・メタデータ抽出
+│   │   ├── commands/           # Tauri コマンド (149 個)
+│   │   │   ├── library/        # ライブラリのファイルそのもの (scan / thumbnails: 画像を作る / probe: 情報を読む / files: 削除・移動 / subtitles / migrate)
 │   │   │   ├── mpv.rs          # mpv プロセス管理・IPC
-│   │   │   ├── db_videos.rs    # メディア DB CRUD・新着
-│   │   │   ├── db_videos_scan.rs # ディレクトリスキャン・インポート
+│   │   │   ├── db_videos/      # 動画 1 件ずつの DB 操作。mod.rs は `Video` と読み方だけ。使う場面ごとに filter / list / home / edit / add_remove / relocate / inherit / file_sizes / watch_dirs / thumbnails
+│   │   │   ├── db_videos_scan.rs # ディレクトリスキャン・インポート・監視の反映 (その結果の型もここ)
 │   │   │   ├── db_tags.rs      # タグ・カテゴリ DB
 │   │   │   ├── db_playlists.rs # プレイリスト DB
 │   │   │   ├── db_groups.rs    # グループ (シリーズ・別パターン) とファイル名からのまとめる候補
@@ -75,7 +75,8 @@ chuck-snap-stack/
 │   │   │   ├── db_stats.rs     # ライブラリ統計
 │   │   │   ├── storage.rs      # 容量の内訳・整理候補・サムネイルの掃除・ゴミ箱と退避フォルダ
 │   │   │   ├── storage_duplicates.rs # 整理画面の重複検出 (中身の一致 + pHash)。抜き出しのハッシュは DB に取っておく。APFS のクローンは空く容量から除く
-│   │   │   ├── storage_leftovers.rs # 途中で止まったダウンロード・変換・AI モデル取得の残りファイル
+│   │   │   ├── storage_leftovers.rs # 途中で止まったダウンロード・変換の残りファイル
+│   │   │   ├── file_identity.rs # ファイルの同一性 (デバイス番号と inode) の記録。名前の入れ替え・連番のずらし・閉じている間の移動を追う
 │   │   │   ├── fs_clone.rs     # APFS のクローン情報 (共有していない容量・clone id、macOS の getattrlist)
 │   │   │   ├── db_export.rs    # バックアップ・エクスポート
 │   │   │   ├── download.rs     # HTTP ダウンロード
@@ -85,11 +86,10 @@ chuck-snap-stack/
 │   │   │   ├── ytdlp.rs        # yt-dlp 連携
 │   │   │   ├── watcher.rs      # ファイルシステム監視
 │   │   │   ├── window.rs       # ミニプレイヤーウィンドウ
-│   │   │   ├── webserver.rs    # 組み込み HTTP サーバー (サムネイル配信)
 │   │   │   ├── phash.rs        # 知覚的ハッシュ・重複検出
 │   │   │   ├── media_probe.rs  # 映像の情報 (コーデック・解像度・fps) を ffprobe で調べて media_probe に保存。AV1 にしたときに減る割合の見積もり
+│   │   │   ├── loudness.rs     # 動画ごとの音量の差をならす (ebur128 で測って media_loudness に保存、再生時に mpv の af で上げ下げ)・手での補正
 │   │   │   ├── silent_audio.rs # 無音の音声トラックの検出 (volumedetect。既定は数十か所を読む簡易判定、thorough で全体を読む)
-│   │   │   ├── ai.rs           # AI タグ提案 (ONNX)
 │   │   │   ├── link.rs         # URL メタデータ取得・リンクアセット DB
 │   │   │   ├── system.rs       # ドライブ (ボリューム) ごとの容量。ホームのストレージ・整理画面のドライブ別
 │   │   │   ├── settings.rs     # アプリ設定・パス検出
@@ -98,11 +98,8 @@ chuck-snap-stack/
 │   │   ├── db/                 # SQLite スキーマ・クエリ
 │   │   │   ├── mod.rs
 │   │   │   ├── schema.rs       # 今の版のテーブル・インデックス (user_version で版を持つ)
+│   │   │   ├── sql.rs          # SQL を組み立てる共通の部品 (LIKE のエスケープ `escape_like` / `escape_like_dir`)
 │   │   │   └── migrations.rs   # 古い版の DB を今のスキーマに書き換える
-│   │   ├── ai/                 # AI タグ推論エンジン
-│   │   │   ├── mod.rs
-│   │   │   ├── wd_tagger.rs    # WD ViT Tagger v3
-│   │   │   └── suggest.rs      # タグスコアリング
 │   │   ├── lib.rs              # Tauri ビルダー・状態管理・invoke_handler
 │   │   └── main.rs             # エントリーポイント
 │   ├── Cargo.toml
@@ -134,7 +131,8 @@ CREATE TABLE videos (
   last_viewed_at TEXT,                             -- 最終視聴日時
   file_size      INTEGER,                          -- ファイルサイズ (bytes, ソート用キャッシュ)
   group_id       INTEGER REFERENCES media_groups(id) ON DELETE SET NULL,
-  group_position INTEGER                           -- グループ内の並び順
+  group_position INTEGER,                          -- グループ内の並び順
+  volume_offset  REAL NOT NULL DEFAULT 0           -- 再生するときの音量の補正 (dB、手で付けたもの)
 );
 
 -- ↓ 計算し直せる解析結果のキャッシュ (video_id が主キー・ON DELETE CASCADE。行が無い = まだ調べていない)
@@ -156,6 +154,26 @@ CREATE TABLE media_content_digest (
   video_id   INTEGER PRIMARY KEY,
   digest_key TEXT NOT NULL,         -- 計算したときの「サイズ:更新日時(ns)」。変わったら計算し直す
   digest     TEXT NOT NULL          -- hex
+);
+
+-- 測った音量。再生するときに動画どうしの音量の差をならす
+CREATE TABLE media_loudness (
+  video_id     INTEGER PRIMARY KEY,
+  loudness_key TEXT NOT NULL,       -- 測ったときの「サイズ:更新日時(ns)」。サイズが videos.file_size と違えば測り直す
+  lufs         REAL,                -- 統合ラウドネス。NULL = 音がない
+  peak_db      REAL,                -- 最大の標本値 (dBFS)
+  sampled      INTEGER NOT NULL DEFAULT 0,  -- 1 = 何か所かを読んだだけの見積もり (10 分以上の動画)
+  measured_at  TEXT
+);
+
+-- ファイルの同一性。名前の変更・移動のあとも項目を同じファイルに結び付ける。
+-- キャッシュと違いファイルが消えた後では取り直せないので消さない
+CREATE TABLE media_file_identity (
+  video_id     INTEGER PRIMARY KEY,   -- ON DELETE CASCADE
+  dev          INTEGER NOT NULL,      -- デバイス番号 (st_dev)
+  ino          INTEGER NOT NULL,      -- inode (st_ino)。(dev, ino) に索引
+  identity_key TEXT NOT NULL,         -- 記録したときの「サイズ:更新日時(ns)」。inode と合わせて一致したときだけ同じファイルとみなす
+  recorded_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- グループ (シリーズ・同じ内容の別パターン)。ライブラリでは代表の 1 件にまとめて表示できる
@@ -323,7 +341,7 @@ pub async fn command_name(
 .invoke_handler(tauri::generate_handler![
     commands::mpv::play,
     commands::library::scan_directory,
-    // ...他 144 個のコマンド
+    // ...他 147 個のコマンド
 ])
 ```
 
@@ -370,9 +388,11 @@ const result = await invoke<ReturnType>('command_name', { param: 'value' });
 | `ytdlp://progress` | `{percent, filename, status}` | yt-dlp ダウンロード進捗 |
 | `thumbnail://progress` | `{current, total}` | サムネイル生成進捗 |
 | `phash://progress` | `{current, total}` | pHash 計算進捗 |
-| `ai-model://download-progress` | `{percent}` | AI モデルダウンロード進捗 |
 | `video-file-created` | `{path}` | ウォッチャー: ファイル追加検知 |
 | `video-file-removed` | `{path}` | ウォッチャー: ファイル削除検知 |
+| `video-file-renamed` | `{old_path, new_path, title}` | ウォッチャー: ファイルの名前の変更・監視フォルダ内の移動 |
+| `video-dir-renamed` | `{old_dir, new_dir}` | ウォッチャー: 監視フォルダ内のフォルダの名前の変更・移動 (中のパスをまとめて付け替える) |
+| `video-dir-removed` | `dir` | ウォッチャー: 監視フォルダ内のフォルダを外へ移した・ゴミ箱へ入れた (中を「見つからない」にする) |
 
 ```rust
 // Rust 側: app.emit でイベント送信
@@ -400,6 +420,16 @@ unlisten();
 `notify` クレートでメディアフォルダを監視。`start_watching` / `stop_watching` コマンドで制御。
 イベント: `video-file-created` / `video-file-removed` → `useWatcher` フックで DB に反映。
 
+- 追加は書き込みが終わってから送る (サイズと更新日時が 3 秒変わらなくなるまで待つ)。コピー・ダウンロードの途中を取り込まないため
+- 名前の変更は OS で届き方が違う (macOS は変更前と変更後が別々の `RenameMode::Any`、Windows は `From` → `To`、Linux はそれに `Both` も)。`watcher::WatchState` が組にして `video-file-renamed` / `video-dir-renamed` にする。組にならない変更前の側 (ゴミ箱へ入れたときも) は削除 (フォルダなら `video-dir-removed`)、変更後の側は追加
+- 監視で届いた削除・再スキャン (`db_rescan_all_dirs`) で見つからないファイルは、項目を消さず `status = 'missing'` にする (外付けドライブの抜き差し・ゴミ箱から戻すことがあるため)。同じパスに追加・名前の変更・再スキャンで戻ってきたら `active` に戻す (タグや評価はそのまま)。再スキャンは登録外のフォルダの項目を消すが、`missing` は残す (外れたドライブの監視フォルダを外した後でも戻せるように)
+- 隠しフォルダ・隠しファイル (名前が `.` で始まる。`utils::is_hidden_below`) は監視・スキャンとも取り込まず、監視フォルダの外と同じに扱う。監視フォルダがドライブのいちばん上だと、ゴミ箱へ入れたファイルはドライブの `.Trashes` へ移るだけなので、名前の変更として組にすると新しい項目として取り込んでしまうため (`.Trashes` へ移した = 削除、そこから戻した = 追加)
+- 削除が届いてもパスにファイルがあれば送らない (FSEvents は作成・削除の印をまとめて送るため。消すとタグや評価も消える)
+- `useWatcher` はライブラリへの反映を届いた順に 1 つずつ行う
+- 名前の入れ替え (a→tmp、b→a、tmp→b) や連番のずらしは、同じパスの「消えた」「現れた」が 1 つのイベントにまとまって届くのでイベントでは組にできない。監視の反映と再スキャンで、現れたファイルの同一性 (`file_identity::relink_by_identity`) を `media_file_identity` と照らし合わせて項目を移す。アプリを閉じている間の移動も再スキャンで追える
+- 同一性は取り込んだあと (`db_fill_file_identities`、`generateThumbnails` の始めに呼ぶ)・監視で現れたとき・再スキャン・アプリで移したときに記録する。Windows は記録しない (パスだけで扱う)
+- 移る先に別の項目がいたら、消さずに `missing` にしてパスを `元のパス#id` に空ける (`park_conflicting`)
+
 ## 注意事項
 
 - mpv のパスは OS によって異なる。macOS: Homebrew `/opt/homebrew/bin/mpv`
@@ -409,16 +439,20 @@ unlisten();
 - 変換の ffmpeg は `utils::background_std_command` (macOS は `taskpolicy -c utility`) で優先度を下げて起動する。mpv は `--hwdec=auto-safe`。再生中の扱いは設定 `transcode_during_playback` (continue / throttle / pause、既定 continue) で、mpv の pause と idle-active から決めた「再生中」(`mpv::playing_flag`) を `transcode_playback::PlaybackGovernor` が見て ffmpeg に SIGSTOP / SIGCONT を送る (Unix のみ)
 - AV1 変換は SVT-AV1 (`libsvtav1`) を優先し、無い ffmpeg (evermeet.cx の Intel Mac 向けビルドなど) では libaom (`libaom-av1`) で代わりにする。使えるエンコーダーは `ffmpeg -encoders` で調べる
 - HEVC 変換 (`hevc_videotoolbox`) は Intel Mac で画質指定 `-q:v` が使えないためビットレート指定にしている。8 ビット入力は `-pix_fmt nv12` を明示しないと失敗する。libopus は `5.1(side)` 等の配置を受け付けないので `aformat` で並べ替える
-- サムネイルは WebP 形式で生成 (ffmpeg 使用、`webp_thumb::ffmpeg_to_webp` を通す)。WebP の書き出しには libwebp 入りの ffmpeg が要るが、Homebrew の `ffmpeg` など libwebp なしの配布もあるため、書けない ffmpeg では PNG で取り出して `webp` クレートで非可逆 WebP にする。`start_web_server` で組み込み HTTP サーバー (axum) を起動してフロントエンドへ配信する
-- pHash (知覚的ハッシュ) で重複メディアを検出。`db_compute_video_phash` (`media_phash` に保存) → `db_find_similar_videos` の流れ
+- サムネイルは WebP 形式で生成 (ffmpeg 使用、`webp_thumb::ffmpeg_to_webp` を通す)。WebP の書き出しには libwebp 入りの ffmpeg が要るが、Homebrew の `ffmpeg` など libwebp なしの配布もあるため、書けない ffmpeg では PNG で取り出して `webp` クレートで非可逆 WebP にする。フロントエンドへは asset プロトコルで渡す
+- 動画のサムネイルは速さのため、決まった位置以降の最初のキーフレームから作る (`-skip_frame nokey`)。同じ内容でも変換すると別の場面になりうるので、動画の pHash はサムネイルから計算せず、決まった位置 (`thumbnails::representative_seek`) ちょうどのフレームを取り出して計算する
+- 重複の検出は整理画面の「重複」だけ (`get_duplicate_groups`、中身の一致 + pHash)。ヘッダーの重複ボタンも `openDuplicates` で同じ画面を開く。サムネイルを押すと `DuplicatePreviewDialog` で実際のファイルを見られる。1 本に似た動画を探すのは詳細画面の `db_find_similar_to_video`。pHash は `db_compute_video_phash` で `media_phash` に保存
+- 重複の確認は呼ぶたびに増える `scanId` を渡し (`duplicateScan.ts`)、新しい確認を始める・`cancel_duplicate_scan` を呼ぶと古いほうが途中で止まる。整理画面の一覧の行 (`StorageCandidateRow`) は数百行並ぶのでメモ化してある。渡す関数は `useCallback` で固定し、JSX を props で渡さない。件数の多い処理の進み具合は `throttleProgress` で間引く
 - 計算し直せる解析結果のキャッシュを新しく持つときは、`videos` に列を足さず別テーブル (`media_probe` / `media_phash` のように video_id を主キー・ON DELETE CASCADE) にする
 - スキーマは `db/schema.rs` の `TABLES` / `INDEXES` が今の版のすべて。版は `PRAGMA user_version` (`SCHEMA_VERSION`) で持ち、変えるときは版を上げて `db/migrations.rs` の `migrate` に前の版からの書き換えを足す
-- 動画を消すときは `db_videos::delete_videos` (タグ付け・プレイリスト・キャッシュは CASCADE で消える。手で消さない)。複数の文を書くときは `conn.unchecked_transaction()` でトランザクションにする (`BEGIN` を手で書かない)
+- 動画を消すときは `db_videos::delete_videos` (`db_videos/add_remove.rs`) (タグ付け・プレイリスト・キャッシュは CASCADE で消える。手で消さない)。複数の文を書くときは `conn.unchecked_transaction()` でトランザクションにする (`BEGIN` を手で書かない)
 - `Video` を読むときは `db_videos::VIDEO_COLUMNS` / `query_videos` を使う
+- ファイルを分けるときは行数でなく責任で分ける。型はそれを返す・受け取る処理と同じファイルに置き、`mod.rs` に共通の置き場を作らない。子のファイルは `use super::*` でなく使う名前を挙げて import する
 - 新着は `videos.status = 'inbox'`。ライブラリのカードに NEW の印、絞り込みの「新着」、ホームの件数で見せる。詳細を開いた (`db_update_last_viewed`)・再生した (`db_increment_watch_count`) ときに外れる。フォルダを登録したときの一括取り込み (`db_scan_and_import`) は新着にせず、再スキャン・監視・ダウンロード・ドラッグ＆ドロップで入ったものを新着にする
 - 整理画面の高ビットレートは、AV1 にしたときに減る割合の見積もり (`media_probe::estimate_av1_saving`、解像度・fps・コーデック・ビットレートからの目安) の大きい順に並べる。もとから AV1 の動画と、再エンコードしても縮まず破棄した動画 (`media_transcode_discarded`) は出さない
-- 整理画面の確認 (映像の情報・pHash・無音の簡易判定) は `useBackgroundChecks` が何もしていないときに裏で進める (設定 `background_checks`、既定 on)。急がない ffmpeg は `utils::background_command` で起動し、macOS では `taskpolicy -c utility` で優先度を下げる
-- AI タグ提案は tract-onnx で ONNX モデルを実行 (WD ViT Tagger v3)。モデルは `download_ai_model` でダウンロード
+- 音量をならす (設定 `normalize_loudness`、既定 on。目標は `loudness_target` の LUFS、既定 -18): `media_loudness` の測った音量と目標の差 (±の上限あり) に `videos.volume_offset` を足した量を、`play` (`videoId` を渡す) で mpv の `af` (`@loudness:lavfi=[volume=…]`、上げるときは `alimiter` も) にかける。loadfile の前に付け替える。補正や設定を変えたら再生中の動画にすぐ反映する。測っていない動画は再生を始めたときに裏で測り、`loudness://measured` を送る。補正は詳細画面と再生バーの `VolumeAdjust` で付ける
+- 整理画面の確認 (映像の情報・pHash・無音の簡易判定) と音量の測定は `useBackgroundChecks` が何もしていないときに裏で進める (設定 `background_checks`、既定 on)。急がない ffmpeg は `utils::background_command` で起動し、macOS では `taskpolicy -c utility` で優先度を下げる
+- AI タグ提案 (ONNX) は今は使わないので外してある。外す前のコードは `feature/ai-tagging` ブランチ
 - rusqlite を直接使用 (tauri-plugin-sql は不使用)。SQL インジェクション対策でプリペアドステートメントを使う
 - ダウンロード URL は SSRF 対策でバリデーション済み (プライベート IP・localhost・mDNS ブロック)
 - mpv プロセス監視: `generation` カウンタで古いモニタスレッドを自動終了させる

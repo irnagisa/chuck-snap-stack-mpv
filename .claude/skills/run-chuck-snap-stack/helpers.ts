@@ -1,6 +1,5 @@
 // spec から import する操作ヘルパー。
-// tauri-service は $ / $$ / click などの前に毎回約 5 秒待つ (window.__TAURI__ が無いため)。
-// browser.execute と browser.action は待たないので、急ぐ操作 (3 秒で消えるトースト等) はこちらで行う。
+// browser.execute と browser.action は要素の検索を挟まないので、急ぐ操作 (3 秒で消えるトースト等) はこちらで行う。
 import { execFileSync } from 'child_process'
 import { homedir } from 'os'
 

@@ -1,20 +1,14 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from "react-i18next";
 import { useLibraryStore } from '../../store/useLibraryStore';
 import { Check, LoaderCircle } from "lucide-react";
-import { Button, Checkbox, Dialog, useDialogClose } from "../ui";
+import { Button, ConfirmDialog, Dialog, useDialogClose } from "../ui";
+import { MissingFilesList, type MissingVideo } from "./MissingFilesList";
 import styles from "./LibraryModal.module.css";
 
 interface Props {
   onClose: () => void;
-}
-
-interface MissingVideo {
-  id: number;
-  path: string;
-  title: string | null;
-  reason: 'missing' | 'empty';
 }
 
 export function MissingFilesModal({ onClose }: Props) {
@@ -25,6 +19,9 @@ export function MissingFilesModal({ onClose }: Props) {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [removing, setRemoving] = useState(false);
   const [done, setDone] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  // 確認ダイアログに出す件数。除外して選択が空になっても、閉じるアニメーションの間は変えない
+  const [confirmCount, setConfirmCount] = useState(0);
   const dialog = useDialogClose(onClose, { locked: removing });
 
   useEffect(() => {
@@ -50,7 +47,8 @@ export function MissingFilesModal({ onClose }: Props) {
         }
       }
       setItems(missing);
-      setSelected(new Set(missing.map((m) => m.id)));
+      // ドライブを外しているだけのこともあるので、消すものは自分で選んでもらう
+      setSelected(new Set());
     } finally {
       setLoading(false);
     }
@@ -64,13 +62,18 @@ export function MissingFilesModal({ onClose }: Props) {
     }
   };
 
-  const toggleItem = (id: number) => {
+  const toggleItem = useCallback((id: number) => {
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+  }, []);
+
+  const askRemove = () => {
+    setConfirmCount(selected.size);
+    setConfirming(true);
   };
 
   const handleRemove = async () => {
@@ -105,8 +108,8 @@ export function MissingFilesModal({ onClose }: Props) {
             {t('missingFiles.close')}
           </Button>
           {items.length > 0 && (
-            <Button variant="danger" disabled={selected.size === 0 || removing} onClick={handleRemove}>
-              {removing ? t('duplicates.processing') : t('missingFiles.removeSelected', { count: selectedCount })}
+            <Button variant="danger" disabled={selected.size === 0 || removing} onClick={askRemove}>
+              {removing ? t('missingFiles.processing') : t('missingFiles.removeSelected', { count: selectedCount })}
             </Button>
           )}
         </>
@@ -144,27 +147,20 @@ export function MissingFilesModal({ onClose }: Props) {
             </Button>
           </div>
 
-          <div className={styles.panel}>
-            {items.map((item) => (
-              <label
-                key={item.id}
-                className={styles.panelRow}
-                data-tone="danger"
-                data-selected={selected.has(item.id) || undefined}
-              >
-                <Checkbox checked={selected.has(item.id)} onCheckedChange={() => toggleItem(item.id)} />
-                <span className={styles.fileText}>
-                  <span className={styles.fileName}>{item.title ?? item.path.split('/').pop()}</span>
-                  <span className={styles.filePath}>{item.path}</span>
-                </span>
-                <span className={styles.badge} data-tone={item.reason === 'missing' ? 'danger' : 'warning'}>
-                  {item.reason === 'missing' ? t('missingFiles.badgeMissing') : t('missingFiles.badgeEmpty')}
-                </span>
-              </label>
-            ))}
-          </div>
+          <MissingFilesList items={items} selected={selected} onToggle={toggleItem} />
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirming}
+        onOpenChange={setConfirming}
+        title={t('missingFiles.confirmTitle', { count: confirmCount })}
+        description={t('missingFiles.confirmDescription')}
+        confirmLabel={t('missingFiles.confirmRemove')}
+        cancelLabel={t('confirm.cancel')}
+        onConfirm={handleRemove}
+        danger
+      />
     </Dialog>
   );
 }
