@@ -60,11 +60,6 @@
     font-size: var(--text-sm);
     font-weight: var(--weight-semibold);
   }
-  .inlineLabel {
-    flex-shrink: 0;
-    color: var(--color-fg);
-    font-size: var(--text-sm);
-  }
   .inputRow {
     display: flex;
     align-items: center;
@@ -76,9 +71,6 @@
   }
   .fullWidth {
     width: 100%;
-  }
-  .portInput {
-    width: 6rem;
   }
   .mono {
     font-family: var(--font-mono);
@@ -140,25 +132,6 @@
     font-size: var(--text-xs);
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  /* ---- ウェブサーバー ---- */
-  .serverInfo {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    padding: var(--space-2-5) var(--space-3);
-    border-radius: var(--radius-lg);
-    background: oklch(72.3% 0.219 149.579 / 0.12);
-    color: light-dark(oklch(52.7% 0.154 150.069), oklch(79.2% 0.209 151.711));
-    font-size: var(--text-xs);
-
-    & p {
-      margin: 0;
-    }
-    & .settingTitle {
-      color: inherit;
-    }
   }
 
   /* ---- キーボードショートカット ---- */

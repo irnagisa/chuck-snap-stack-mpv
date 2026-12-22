@@ -10,6 +10,7 @@
 - E2E テスト基盤を導入 (WebdriverIO + `@wdio/tauri-service` + `tauri-plugin-wdio-webdriver`) — macOS で CDP 非対応の WKWebView でも動作する組み込み WebDriver 方式
 
 ### Removed
+- ウェブサーバー (LAN 内の他の端末のブラウザからの閲覧・再生)
 - AI タグ提案 (WD ViT Tagger v3 / JoyTag) と ONNX Runtime の同梱を一旦外した。コードは `feature/ai-tagging` ブランチに残してある
 
 ---
