@@ -759,6 +759,7 @@
     "counter": "{{current}} / {{total}}"
   },
   "player": {
+    "starting": "准备中…",
     "noVideo": "无播放中的视频",
     "prevVideo": "上一个 (P)",
     "playTooltip": "播放 (Space)",

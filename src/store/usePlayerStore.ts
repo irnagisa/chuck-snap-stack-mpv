@@ -29,6 +29,8 @@ function saveMiniPlayerSize(size: MiniPlayerSize) {
 
 interface PlayerState {
   currentVideo: Video | null;
+  /** mpv の起動を待っている動画。何も再生していないところから始めるときだけ入り、再生バーを先に出すのに使う */
+  startingVideo: Video | null;
   playbackTime: number;
   duration: number;
   isPaused: boolean;
@@ -155,19 +157,27 @@ function initListeners(
   });
 }
 
-async function invokePlay(video: Video) {
-  await invoke('play', { path: video.path, videoId: video.id }).catch((e: unknown) => {
-    console.error('play failed:', e);
-    throw e;
-  });
-}
-
 export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => {
   // ストア生成時にリスナーを登録（一度だけ）
   initListeners(set, get);
 
+  // mpv が動いていないと起動に 1 秒ほどかかることがあるので、待つ間は startingVideo で再生バーを出しておく。
+  // currentVideo は「再生中」の印として進捗の保存などに使われるので、再生が始まるまで入れない
+  const invokePlay = async (video: Video) => {
+    if (!get().currentVideo) set({ startingVideo: video });
+    try {
+      await invoke('play', { path: video.path, videoId: video.id });
+    } catch (e) {
+      console.error('play failed:', e);
+      // 待っている間に別の動画を始めていたら、そちらの表示は消さない
+      if (get().startingVideo === video) set({ startingVideo: null });
+      throw e;
+    }
+  };
+
   return {
     currentVideo: null,
+    startingVideo: null,
     playbackTime: 0,
     duration: 0,
     isPaused: false,
@@ -194,6 +204,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
       }
       set({
         currentVideo: video,
+        startingVideo: null,
         isPaused: false,
         queue: [],
         queueIndex: -1,
@@ -237,6 +248,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
       }
       set({
         currentVideo: queue[idx],
+        startingVideo: null,
         isPaused: false,
         queue,
         queueIndex: idx,
@@ -260,6 +272,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
       await invokePlay(nextVideo);
       set({
         currentVideo: nextVideo,
+        startingVideo: null,
         isPaused: false,
         queueIndex: nextIdx,
       });
@@ -281,6 +294,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
       await invokePlay(prevVideo);
       set({
         currentVideo: prevVideo,
+        startingVideo: null,
         isPaused: false,
         queueIndex: prevIdx,
       });
@@ -449,6 +463,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
         }
         set({
           currentVideo: shuffled[0],
+          startingVideo: null,
           isPaused: false,
           isShuffle: true,
           originalQueue: [],
@@ -535,6 +550,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
       await invokePlay(video);
       set({
         currentVideo: video,
+        startingVideo: null,
         isPaused: false,
         queueIndex: index,
       });

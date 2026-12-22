@@ -759,6 +759,7 @@
     "counter": "{{current}} / {{total}}"
   },
   "player": {
+    "starting": "Starting…",
     "noVideo": "No video playing",
     "prevVideo": "Previous (P)",
     "playTooltip": "Play (Space)",

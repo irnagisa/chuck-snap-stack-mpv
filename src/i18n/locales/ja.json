@@ -759,6 +759,7 @@
     "counter": "{{current}} / {{total}}"
   },
   "player": {
+    "starting": "準備中…",
     "noVideo": "再生中の動画なし",
     "prevVideo": "前の動画 (P)",
     "playTooltip": "再生 (Space)",

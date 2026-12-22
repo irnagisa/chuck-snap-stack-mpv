@@ -49,6 +49,7 @@ function makeVideo(id: number): Video {
 
 const initialState = {
   currentVideo: null,
+  startingVideo: null,
   playbackTime: 0,
   duration: 0,
   isPaused: false,
@@ -358,5 +359,73 @@ describe('dropRemovedVideo', () => {
     expect(s.currentVideo?.id).toBe(2);
     expect(s.queueIndex).toBe(0);
     expect(playedPaths()).toEqual([]);
+  });
+});
+
+describe('startingVideo (mpv の起動を待つ間の表示)', () => {
+  const mockInvoke = vi.mocked(invoke);
+  /** play だけ手で終わらせる invoke */
+  function holdPlay() {
+    const plays: { resolve: () => void; reject: (e: unknown) => void }[] = [];
+    mockInvoke.mockImplementation(((cmd: string) =>
+      cmd === 'play'
+        ? new Promise<void>((resolve, reject) => plays.push({ resolve, reject }))
+        : Promise.resolve([])) as never);
+    return plays;
+  }
+
+  beforeEach(() => {
+    vi.mocked(useLibraryStore.getState).mockReturnValue({
+      incrementWatchCount: vi.fn(() => Promise.resolve()),
+      updateProgress: vi.fn(() => Promise.resolve()),
+    } as never);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  it('起動を待つ間だけ入り、始まったら currentVideo に替わる', async () => {
+    const plays = holdPlay();
+    const v = makeVideo(1);
+    const done = usePlayerStore.getState().playWithQueue([v], 0);
+
+    expect(usePlayerStore.getState().startingVideo).toEqual(v);
+    expect(usePlayerStore.getState().currentVideo).toBeNull();
+
+    plays[0].resolve();
+    await done;
+    expect(usePlayerStore.getState().startingVideo).toBeNull();
+    expect(usePlayerStore.getState().currentVideo).toEqual(v);
+  });
+
+  it('起動に失敗したら消す', async () => {
+    const plays = holdPlay();
+    const done = usePlayerStore.getState().play(makeVideo(1));
+    plays[0].reject('mpv なし');
+
+    await expect(done).rejects.toBe('mpv なし');
+    expect(usePlayerStore.getState().startingVideo).toBeNull();
+    expect(usePlayerStore.getState().currentVideo).toBeNull();
+  });
+
+  it('待っている間に別の動画を始めたら、前の失敗でその表示を消さない', async () => {
+    const plays = holdPlay();
+    const second = makeVideo(2);
+    const a = usePlayerStore.getState().play(makeVideo(1));
+    const b = usePlayerStore.getState().play(second);
+    plays[0].reject('中止');
+
+    await expect(a).rejects.toBe('中止');
+    expect(usePlayerStore.getState().startingVideo).toBe(second);
+    plays[1].resolve();
+    await b;
+  });
+
+  it('再生中の切り替えでは入れない', async () => {
+    const plays = holdPlay();
+    usePlayerStore.setState({ currentVideo: makeVideo(1) });
+    const done = usePlayerStore.getState().play(makeVideo(2));
+
+    expect(usePlayerStore.getState().startingVideo).toBeNull();
+    plays[0].resolve();
+    await done;
   });
 });
