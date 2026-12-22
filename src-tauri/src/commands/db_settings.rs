@@ -13,7 +13,7 @@ pub async fn db_load_settings(state: State<'_, DbState>) -> Result<HashMap<Strin
             "SELECT key, value FROM settings WHERE key IN (
               'mpv_path','ffmpeg_path','ffprobe_path','ytdlp_path',
               'download_dir','screenshot_dir','keybindings','theme','auto_play_next','hover_preview_enabled','language',
-              'category_mode','ai_enabled','ai_model_type','background_checks','transcode_during_playback',
+              'category_mode','background_checks','transcode_during_playback',
               'normalize_loudness','loudness_target'
             )",
         )
@@ -44,7 +44,6 @@ pub async fn db_save_settings(
     auto_play_next: bool,
     hover_preview_enabled: bool,
     language: String,
-    ai_enabled: bool,
 ) -> Result<(), String> {
     let conn = state.conn()?;
     let entries = [
@@ -58,7 +57,6 @@ pub async fn db_save_settings(
         ("auto_play_next", auto_play_next.to_string()),
         ("hover_preview_enabled", hover_preview_enabled.to_string()),
         ("language", language),
-        ("ai_enabled", ai_enabled.to_string()),
     ];
     for (k, v) in &entries {
         conn.execute(

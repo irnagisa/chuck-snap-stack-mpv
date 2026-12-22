@@ -85,9 +85,9 @@ describe('Chuck Snap Stack - Settings & Header', () => {
       await expect(mpvInput).toExist()
     })
 
-    it('自動再生・AI タグのトグルスイッチが存在する', async () => {
+    it('自動再生・ホバープレビューのトグルスイッチが存在する', async () => {
       await (await $('button[aria-label="設定"]')).click()
-      // autoPlayNext と aiEnabled のトグル (role="switch")
+      // autoPlayNext と hoverPreviewEnabled のトグル (role="switch")
       const switches = await $$('button[role="switch"]')
       expect(switches.length).toBeGreaterThanOrEqual(2)
     })
@@ -103,12 +103,6 @@ describe('Chuck Snap Stack - Settings & Header', () => {
       await (await $('button[aria-label="設定"]')).click()
       // Radix RadioGroup は button[role="radio"] を描画する
       const radios = await $$('[role="radiogroup"][aria-label="カテゴリモード"] [role="radio"]')
-      expect(radios.length).toBe(2)
-    })
-
-    it('AI モデル選択のラジオボタンが存在する', async () => {
-      await (await $('button[aria-label="設定"]')).click()
-      const radios = await $$('[role="radiogroup"][aria-label="使用するモデル"] [role="radio"]')
       expect(radios.length).toBe(2)
     })
   })

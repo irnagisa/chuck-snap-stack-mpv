@@ -324,7 +324,7 @@
   }
 }
 
-/* ---- 重複・ゴミ箱・AI モデル・残りファイル (StorageDuplicates / Storage*Panel) ---- */
+/* ---- 重複・ゴミ箱・残りファイル (StorageDuplicates / Storage*Panel) ---- */
 @layer ui {
   .dupList {
     display: flex;

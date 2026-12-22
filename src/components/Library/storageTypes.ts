@@ -42,7 +42,7 @@ export interface VolumeUsage {
   isHome: boolean;
   /** このドライブにあるライブラリのファイル (見つからない行は含まない) */
   library: LibraryUsage;
-  /** このドライブにあるアプリのデータ (サムネイル・DB・AI モデル) */
+  /** このドライブにあるアプリのデータ (サムネイル・DB) */
   appDataBytes: number;
 }
 
@@ -57,10 +57,6 @@ export interface StorageOverview {
     oversizedBytes: number;
   };
   databaseBytes: number;
-  aiModelBytes: number;
-  aiModels: AiModelUsage[];
-  /** 設定で AI タグ提案を有効にしているか */
-  aiEnabled: boolean;
   trash: TrashUsage;
   /** ドライブ別の内訳。ホームのドライブが先頭 */
   volumes: VolumeUsage[];
@@ -68,17 +64,8 @@ export interface StorageOverview {
   offline: LibraryUsage;
 }
 
-export interface AiModelUsage {
-  /** 設定 ai_model_type の値 */
-  modelType: "wd-tagger" | "joytag";
-  /** 中断したダウンロードの残りも含む */
-  bytes: number;
-  /** 設定で選んでいるモデル */
-  selected: boolean;
-}
-
 /** 途中で止まった処理の残りファイル (src-tauri/src/commands/storage_leftovers.rs) */
-export type LeftoverKind = "download" | "transcode" | "aiDownload";
+export type LeftoverKind = "download" | "transcode";
 
 export interface LeftoverFile {
   path: string;

@@ -3,7 +3,6 @@
 //! - ダウンロード: yt-dlp の書きかけ (`*.part`・`*.part-FragN`・`*.ytdl`) と後処理の途中 (`*.temp.mp4` 等)
 //! - 変換: ffmpeg の一時出力 (`._<名前>.<av1|hevc|opus|slim>.mkv.tmp`)。起動時にも
 //!   `transcode::cleanup_stale_tmp_files` で消すが、それはライブラリのファイルと同じフォルダだけを見る
-//! - AI モデル: 中断したダウンロード (`<app_data>/ai/<種類>/model.onnx.tmp`)
 //!
 //! 探す場所は監視フォルダとダウンロード先 (設定) の中 (隠しフォルダは除く)、
 //! OS のダウンロードフォルダとライブラリのファイルがあるフォルダの直下。
@@ -19,7 +18,6 @@ use walkdir::WalkDir;
 
 use super::transcode::{is_transcode_tmp_name, TranscodeState};
 use super::ytdlp::YtdlpState;
-use crate::ai::{AiTaggerState, ModelKind};
 use crate::db::DbState;
 
 /// 更新からこれだけ経っていないファイルは書き込み中かもしれないので残す
@@ -39,7 +37,6 @@ const MEDIA_EXTS: [&str; 12] = ["mp4", "mkv", "webm", "mov", "m4a", "mp3", "opus
 pub enum LeftoverKind {
     Download,
     Transcode,
-    AiDownload,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -102,8 +99,6 @@ struct ScanPlan {
     deep: Vec<PathBuf>,
     /// 直下だけ探すフォルダ
     shallow: Vec<PathBuf>,
-    /// 中断した AI モデルのダウンロード (あれば)
-    ai_partials: Vec<PathBuf>,
     /// ライブラリに登録されているファイル (正規化済み)
     library: HashSet<PathBuf>,
     /// yt-dlp を実行中ならダウンロードの残りは対象にしない
@@ -166,12 +161,6 @@ fn scan(plan: &ScanPlan, now: SystemTime) -> Vec<LeftoverFile> {
         }
     }
 
-    for p in &plan.ai_partials {
-        if let Ok(meta) = std::fs::symlink_metadata(p) {
-            consider(p, LeftoverKind::AiDownload, &meta);
-        }
-    }
-
     out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.path.cmp(&b.path)));
     out
 }
@@ -213,15 +202,6 @@ fn build_plan(app: &AppHandle) -> Result<ScanPlan, String> {
 
     plan.skip_downloads = app.state::<YtdlpState>().is_running();
     plan.converting = app.state::<TranscodeState>().current_output()?.map(|p| canon(Path::new(&p)));
-
-    let ai_downloading = app.state::<AiTaggerState>().0.lock().map(|s| s.downloading).unwrap_or(true);
-    if !ai_downloading {
-        for kind in ModelKind::ALL.iter() {
-            if let Ok(dir) = super::ai::ai_dir(app, kind) {
-                plan.ai_partials.push(dir.join("model.onnx.tmp"));
-            }
-        }
-    }
     Ok(plan)
 }
 

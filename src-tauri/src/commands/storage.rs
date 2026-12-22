@@ -1,12 +1,11 @@
 //! ストレージの使用状況と整理。
 //!
-//! - ライブラリの容量内訳 (メディア種別・拡張子別) と、アプリが作るファイル (サムネイル・DB・AI モデル) の容量
+//! - ライブラリの容量内訳 (メディア種別・拡張子別) と、アプリが作るファイル (サムネイル・DB) の容量
 //! - 整理候補の一覧 (大きいファイル・高ビットレート・未再生・Inbox 長期滞留・長期間見ていない)。
 //!   重複は `storage_duplicates` で扱う
 //! - サムネイルの掃除 (どの行からも参照されていないファイルの削除、大きすぎるサムネイルの作り直し)
 //! - ライブラリから行を消すときのサムネイル削除 (`db_videos` の削除コマンドから呼ぶ)
 //! - ゴミ箱と退避フォルダ (`.ChuckSnapStackTrash`) の容量、退避フォルダを空にする
-//! - AI モデルごとの容量と、使っている設定か (削除は `ai::uninstall_ai_model`)
 //! - 途中で止まったダウンロード・変換の残りファイル (`storage_leftovers`)
 
 use std::collections::{HashMap, HashSet};
@@ -371,7 +370,7 @@ pub struct VolumeUsage {
     pub volume: super::system::VolumeInfo,
     /// このボリュームにあるライブラリのファイル (見つからない行は含まない)
     pub library: LibraryUsage,
-    /// このボリュームにあるアプリのデータ (サムネイル・DB・AI モデル)
+    /// このボリュームにあるアプリのデータ (サムネイル・DB)
     pub app_data_bytes: u64,
 }
 
@@ -422,39 +421,6 @@ fn dir_size(path: &Path) -> u64 {
         .sum()
 }
 
-#[derive(Serialize, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct AiModelUsage {
-    /// "wd-tagger" | "joytag" (設定 `ai_model_type` の値)
-    pub model_type: String,
-    /// 中断したダウンロードの残りも含む
-    pub bytes: u64,
-    /// 設定で選んでいるモデル
-    pub selected: bool,
-}
-
-/// ダウンロード済み (またはファイルが残っている) AI モデル
-fn ai_model_usage(app: &AppHandle, selected: &str) -> Vec<AiModelUsage> {
-    crate::ai::ModelKind::ALL
-        .iter()
-        .filter_map(|kind| {
-            let bytes = dir_size(&super::ai::ai_dir(app, kind).ok()?);
-            (bytes > 0).then(|| AiModelUsage {
-                model_type: kind.as_str().to_string(),
-                bytes,
-                selected: crate::ai::ModelKind::from_id(selected) == *kind,
-            })
-        })
-        .collect()
-}
-
-fn setting(conn: &rusqlite::Connection, key: &str) -> Result<Option<String>, String> {
-    use rusqlite::OptionalExtension;
-    conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0))
-        .optional()
-        .map_err(|e| e.to_string())
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageOverview {
@@ -462,10 +428,6 @@ pub struct StorageOverview {
     pub thumbnails: ThumbnailUsage,
     /// videos.db とその WAL・共有メモリファイルの合計
     pub database_bytes: u64,
-    pub ai_model_bytes: u64,
-    pub ai_models: Vec<AiModelUsage>,
-    /// 設定で AI タグ提案を有効にしているか
-    pub ai_enabled: bool,
     pub trash: TrashUsage,
     /// ドライブ別の内訳。ホームのボリュームが先頭
     pub volumes: Vec<VolumeUsage>,
@@ -482,15 +444,13 @@ pub async fn get_storage_overview(app: AppHandle) -> Result<StorageOverview, Str
             log::warn!("[storage] file_size の取得に失敗しました: {e}");
         }
 
-        let (rows, watch_dirs, refs, quarantine_dirs, ai_enabled, ai_model_type) = {
+        let (rows, watch_dirs, refs, quarantine_dirs) = {
             let conn = state.conn_read()?;
             (
                 library_rows(&conn)?,
                 super::system::watch_dirs(&conn)?,
                 thumbnail_refs(&conn)?,
                 quarantine_dir_candidates(&conn)?,
-                setting(&conn, "ai_enabled")?.as_deref() == Some("true"),
-                setting(&conn, "ai_model_type")?.unwrap_or_default(),
             )
         };
         let files = list_thumbnail_files(&thumbnail_roots(&app));
@@ -502,8 +462,6 @@ pub async fn get_storage_overview(app: AppHandle) -> Result<StorageOverview, Str
             .filter_map(|n| std::fs::metadata(data_dir.join(n)).ok())
             .map(|m| m.len())
             .sum();
-        let ai_model_bytes = dir_size(&data_dir.join("ai"));
-        let ai_models = ai_model_usage(&app, &ai_model_type);
         let trash = trash_usage(&app, &existing_quarantine_dirs(quarantine_dirs));
 
         let library = usage_of(&rows);
@@ -515,7 +473,7 @@ pub async fn get_storage_overview(app: AppHandle) -> Result<StorageOverview, Str
                 (root, bytes)
             })
             .collect();
-        app_data.push((data_dir.clone(), database_bytes + ai_model_bytes));
+        app_data.push((data_dir.clone(), database_bytes));
         let (volumes, offline) =
             usage_by_volume(&rows, &mut super::system::system_volumes(&app), &watch_dirs, &app_data);
 
@@ -523,9 +481,6 @@ pub async fn get_storage_overview(app: AppHandle) -> Result<StorageOverview, Str
             library,
             thumbnails,
             database_bytes,
-            ai_model_bytes,
-            ai_models,
-            ai_enabled,
             trash,
             volumes,
             offline,

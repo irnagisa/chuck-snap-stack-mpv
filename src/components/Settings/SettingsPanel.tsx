@@ -1,12 +1,11 @@
 import { useState, useEffect, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import {
   useSettingsStore, type AppSettings, type KeyAction, type Theme, type CategoryMode,
-  type AiModelType, type TranscodeDuringPlayback, type LoudnessLevel, KEY_ACTION_KEYS, DEFAULT_KEYBINDINGS,
+  type TranscodeDuringPlayback, type LoudnessLevel, KEY_ACTION_KEYS, DEFAULT_KEYBINDINGS,
 } from "../../store/useSettingsStore";
 import { useLibraryStore } from "../../store/useLibraryStore";
 import { toast } from "../../store/useToastStore";
@@ -71,10 +70,10 @@ const KEY_ACTION_ORDER: KeyAction[] = [
 
 export function SettingsPanel({ onClose }: Props) {
   const { t } = useTranslation();
-  const { mpvPath, ffmpegPath, ffprobePath, ytdlpPath, downloadDir, screenshotDir, keybindings, theme, autoPlayNext, hoverPreviewEnabled, language, categoryMode, aiEnabled, aiModelType, backgroundChecks, transcodeDuringPlayback, normalizeLoudness, loudnessLevel, saveSettings, saveKeybindings, setCategoryMode, setAiModelType } = useSettingsStore();
+  const { mpvPath, ffmpegPath, ffprobePath, ytdlpPath, downloadDir, screenshotDir, keybindings, theme, autoPlayNext, hoverPreviewEnabled, language, categoryMode, backgroundChecks, transcodeDuringPlayback, normalizeLoudness, loudnessLevel, saveSettings, saveKeybindings, setCategoryMode } = useSettingsStore();
   const { watchDirs, scanAndImport, removeWatchDir, isScanning, isThumbnailGenerating } = useLibraryStore();
 
-  const [local, setLocal] = useState<AppSettings>({ mpvPath, ffmpegPath, ffprobePath, ytdlpPath, downloadDir, screenshotDir, keybindings, theme, autoPlayNext, hoverPreviewEnabled, language, categoryMode, aiEnabled, aiModelType, backgroundChecks, transcodeDuringPlayback, normalizeLoudness, loudnessLevel });
+  const [local, setLocal] = useState<AppSettings>({ mpvPath, ffmpegPath, ffprobePath, ytdlpPath, downloadDir, screenshotDir, keybindings, theme, autoPlayNext, hoverPreviewEnabled, language, categoryMode, backgroundChecks, transcodeDuringPlayback, normalizeLoudness, loudnessLevel });
   const [isSaving, setIsSaving] = useState(false);
   const [removingPath, setRemovingPath] = useState<string | null>(null);
   const [capturingAction, setCapturingAction] = useState<KeyAction | null>(null);
@@ -116,13 +115,6 @@ export function SettingsPanel({ onClose }: Props) {
   const [wsLoading, setWsLoading] = useState(false);
   const [localIp, setLocalIp] = useState<string | null>(null);
 
-  // AIモデル状態
-  const [aiModelDownloaded, setAiModelDownloaded] = useState(false);
-  const [aiModelDownloading, setAiModelDownloading] = useState(false);
-  const [aiModelProgress, setAiModelProgress] = useState(0);
-  const [aiModelUninstalling, setAiModelUninstalling] = useState(false);
-  const [confirmUninstall, setConfirmUninstall] = useState(false);
-
   useEffect(() => {
     invoke<number | null>('get_web_server_port').then((port) => {
       if (port != null) {
@@ -132,56 +124,6 @@ export function SettingsPanel({ onClose }: Props) {
     });
     invoke<string | null>('get_local_ip').then(setLocalIp);
   }, []);
-
-  // AIモデル状態を取得（選択中のモデルが変わるたびに再取得）
-  useEffect(() => {
-    invoke<{ downloaded: boolean; downloading: boolean; progress: number }>(
-      'check_ai_model_status',
-      { modelType: aiModelType }
-    ).then((s) => {
-      setAiModelDownloaded(s.downloaded);
-      setAiModelDownloading(s.downloading);
-      setAiModelProgress(s.progress);
-    }).catch(console.error);
-  }, [aiModelType]);
-
-  // ダウンロード進捗イベントをリッスン
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    listen<number>('ai://download-progress', (e) => {
-      setAiModelProgress(e.payload);
-      if (e.payload >= 1.0) {
-        setAiModelDownloading(false);
-        setAiModelDownloaded(true);
-      }
-    }).then((fn) => { unlisten = fn; });
-    return () => { unlisten?.(); };
-  }, []);
-
-  const handleInstallModel = async () => {
-    try {
-      setAiModelDownloading(true);
-      setAiModelProgress(0);
-      await invoke('download_ai_model', { modelType: aiModelType });
-      setAiModelDownloaded(true);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
-      setAiModelDownloading(false);
-    }
-  };
-
-  const handleUninstallModel = async () => {
-    setConfirmUninstall(false);
-    setAiModelUninstalling(true);
-    try {
-      await invoke('uninstall_ai_model', { modelType: aiModelType });
-      setAiModelDownloaded(false);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
-    } finally {
-      setAiModelUninstalling(false);
-    }
-  };
 
   const handleStartWs = async () => {
     setWsLoading(true);
@@ -297,17 +239,6 @@ export function SettingsPanel({ onClose }: Props) {
           onCancel={() => setShowMigrationModal(false)}
         />
       )}
-
-      <ConfirmDialog
-        open={confirmUninstall}
-        onOpenChange={setConfirmUninstall}
-        title={t('settings.aiModelUninstallConfirmTitle')}
-        description={t('settings.aiModelUninstallConfirmDesc')}
-        confirmLabel={t('settings.aiModelUninstallConfirm')}
-        cancelLabel={t('confirm.cancel')}
-        onConfirm={handleUninstallModel}
-        danger
-      />
 
       <ConfirmDialog
         open={showVirtualConfirm}
@@ -436,78 +367,6 @@ export function SettingsPanel({ onClose }: Props) {
                 );
               })}
             </RadioGroup>
-          </Section>
-
-          {/* AI 機能 */}
-          <Section title={t('settings.sectionAi')}>
-            <SettingRow title={t('settings.aiEnabled')} description={t('settings.aiEnabledDesc')}>
-              <Switch
-                checked={local.aiEnabled}
-                onCheckedChange={(v) => setLocal((prev) => ({ ...prev, aiEnabled: v }))}
-                aria-label={t('settings.aiEnabled')}
-              />
-            </SettingRow>
-            <p className={styles.warning}>{t('settings.aiNsfwWarning')}</p>
-
-            <Field label={t('settings.aiModelType')}>
-              <RadioGroup
-                className={styles.choiceList}
-                aria-label={t('settings.aiModelType')}
-                value={aiModelType}
-                onValueChange={(v) => setAiModelType(v as AiModelType)}
-              >
-                {([
-                  ['wd-tagger', t('settings.aiModelWdTagger'), t('settings.aiModelWdTaggerDesc')],
-                  ['joytag', t('settings.aiModelJoyTag'), t('settings.aiModelJoyTagDesc')],
-                ] as [AiModelType, string, string][]).map(([value, label, desc]) => {
-                  const selected = aiModelType === value;
-                  return (
-                    <label key={value} className={styles.choice} data-selected={selected || undefined}>
-                      <RadioGroupItem value={value} className={styles.choiceRadio} />
-                      <div className={styles.settingText}>
-                        <p className={styles.settingTitle}>{label}</p>
-                        <p className={styles.help}>{desc}</p>
-                        {selected && aiModelDownloading && (
-                          <div className={styles.download}>
-                            <div className={styles.meter}>
-                              <div className={styles.meterBar} style={{ width: `${Math.round(aiModelProgress * 100)}%` }} />
-                            </div>
-                            <p className={styles.help}>
-                              {t('settings.aiModelDownloading')} {Math.round(aiModelProgress * 100)}%
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                      {selected && (
-                        <div className={styles.choiceActions}>
-                          {aiModelDownloaded && !aiModelDownloading ? (
-                            <>
-                              <span className={styles.installed}>{t('settings.aiModelInstalled')}</span>
-                              <Button
-                                variant="danger-soft"
-                                size="xs"
-                                disabled={aiModelUninstalling}
-                                onClick={(e) => { e.preventDefault(); setConfirmUninstall(true); }}
-                              >
-                                {aiModelUninstalling ? t('settings.aiModelUninstalling') : t('settings.aiModelUninstall')}
-                              </Button>
-                            </>
-                          ) : !aiModelDownloading ? (
-                            <Button
-                              variant="primary"
-                              size="sm"
-                              onClick={(e) => { e.preventDefault(); handleInstallModel(); }}
-                            >
-                              {t('settings.aiModelInstall')}
-                            </Button>
-                          ) : null}
-                        </div>
-                      )}
-                    </label>
-                  );
-                })}
-              </RadioGroup>
-            </Field>
           </Section>
 
           {/* 実行ファイル */}

@@ -7,7 +7,6 @@ import { useTranscodeStore } from "../../store/useTranscodeStore";
 import { toast } from "../../store/useToastStore";
 import { formatFileSize } from "../../utils/time";
 import { Button, Checkbox, ConfirmDialog, Dialog, SegmentedControl, Select, useDialogClose } from "../ui";
-import { StorageAiModelsPanel } from "./StorageAiModelsPanel";
 import { StorageCandidateRow } from "./StorageCandidateRow";
 import { StorageDuplicates, suggestedIds } from "./StorageDuplicates";
 import { StorageLeftoversPanel } from "./StorageLeftoversPanel";
@@ -161,7 +160,7 @@ export function StorageModal({ initialKind, onClose }: Props) {
   const [candidatesStale, setCandidatesStale] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [cleaningThumbs, setCleaningThumbs] = useState(false);
-  /** ゴミ箱・AI モデル・残りファイルのパネルで削除中 */
+  /** ゴミ箱・残りファイルのパネルで削除中 */
   const [panelBusy, setPanelBusy] = useState(false);
   const [trashing, setTrashing] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -575,7 +574,6 @@ export function StorageModal({ initialKind, onClose }: Props) {
         sub: thumbnails ? t("storage.itemsCount", { count: thumbnails.fileCount }) : PENDING,
       },
       { label: t("storage.summaryDatabase"), value: overview ? formatFileSize(overview.databaseBytes) : PENDING },
-      { label: t("storage.summaryAiModel"), value: overview ? formatFileSize(overview.aiModelBytes) : PENDING },
     ];
     const panelDisabled = trashing || panelBusy || !overviewFresh;
     return (
@@ -680,16 +678,6 @@ export function StorageModal({ initialKind, onClose }: Props) {
           onBusyChange={setPanelBusy}
           onDeleted={loadOverview}
         />
-
-        {overview && overview.aiModels.length > 0 && (
-          <StorageAiModelsPanel
-            models={overview.aiModels}
-            aiEnabled={overview.aiEnabled}
-            disabled={panelDisabled}
-            onBusyChange={setPanelBusy}
-            onRemoved={loadOverview}
-          />
-        )}
       </div>
     );
   };

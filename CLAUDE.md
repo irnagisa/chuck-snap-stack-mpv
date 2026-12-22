@@ -75,7 +75,7 @@ chuck-snap-stack/
 │   │   │   ├── db_stats.rs     # ライブラリ統計
 │   │   │   ├── storage.rs      # 容量の内訳・整理候補・サムネイルの掃除・ゴミ箱と退避フォルダ
 │   │   │   ├── storage_duplicates.rs # 整理画面の重複検出 (中身の一致 + pHash)。抜き出しのハッシュは DB に取っておく。APFS のクローンは空く容量から除く
-│   │   │   ├── storage_leftovers.rs # 途中で止まったダウンロード・変換・AI モデル取得の残りファイル
+│   │   │   ├── storage_leftovers.rs # 途中で止まったダウンロード・変換の残りファイル
 │   │   │   ├── file_identity.rs # ファイルの同一性 (デバイス番号と inode) の記録。名前の入れ替え・連番のずらし・閉じている間の移動を追う
 │   │   │   ├── fs_clone.rs     # APFS のクローン情報 (共有していない容量・clone id、macOS の getattrlist)
 │   │   │   ├── db_export.rs    # バックアップ・エクスポート
@@ -91,7 +91,6 @@ chuck-snap-stack/
 │   │   │   ├── media_probe.rs  # 映像の情報 (コーデック・解像度・fps) を ffprobe で調べて media_probe に保存。AV1 にしたときに減る割合の見積もり
 │   │   │   ├── loudness.rs     # 動画ごとの音量の差をならす (ebur128 で測って media_loudness に保存、再生時に mpv の af で上げ下げ)・手での補正
 │   │   │   ├── silent_audio.rs # 無音の音声トラックの検出 (volumedetect。既定は数十か所を読む簡易判定、thorough で全体を読む)
-│   │   │   ├── ai.rs           # AI タグ提案 (ONNX)
 │   │   │   ├── link.rs         # URL メタデータ取得・リンクアセット DB
 │   │   │   ├── system.rs       # ドライブ (ボリューム) ごとの容量。ホームのストレージ・整理画面のドライブ別
 │   │   │   ├── settings.rs     # アプリ設定・パス検出
@@ -102,10 +101,6 @@ chuck-snap-stack/
 │   │   │   ├── schema.rs       # 今の版のテーブル・インデックス (user_version で版を持つ)
 │   │   │   ├── sql.rs          # SQL を組み立てる共通の部品 (LIKE のエスケープ `escape_like` / `escape_like_dir`)
 │   │   │   └── migrations.rs   # 古い版の DB を今のスキーマに書き換える
-│   │   ├── ai/                 # AI タグ推論エンジン
-│   │   │   ├── mod.rs
-│   │   │   ├── wd_tagger.rs    # WD ViT Tagger v3
-│   │   │   └── suggest.rs      # タグスコアリング
 │   │   ├── lib.rs              # Tauri ビルダー・状態管理・invoke_handler
 │   │   └── main.rs             # エントリーポイント
 │   ├── Cargo.toml
@@ -394,7 +389,6 @@ const result = await invoke<ReturnType>('command_name', { param: 'value' });
 | `ytdlp://progress` | `{percent, filename, status}` | yt-dlp ダウンロード進捗 |
 | `thumbnail://progress` | `{current, total}` | サムネイル生成進捗 |
 | `phash://progress` | `{current, total}` | pHash 計算進捗 |
-| `ai-model://download-progress` | `{percent}` | AI モデルダウンロード進捗 |
 | `video-file-created` | `{path}` | ウォッチャー: ファイル追加検知 |
 | `video-file-removed` | `{path}` | ウォッチャー: ファイル削除検知 |
 | `video-file-renamed` | `{old_path, new_path, title}` | ウォッチャー: ファイルの名前の変更・監視フォルダ内の移動 |
@@ -457,7 +451,7 @@ unlisten();
 - 整理画面の高ビットレートは、AV1 にしたときに減る割合の見積もり (`media_probe::estimate_av1_saving`、解像度・fps・コーデック・ビットレートからの目安) の大きい順に並べる。もとから AV1 の動画と、再エンコードしても縮まず破棄した動画 (`media_transcode_discarded`) は出さない
 - 音量をならす (設定 `normalize_loudness`、既定 on。目標は `loudness_target` の LUFS、既定 -18): `media_loudness` の測った音量と目標の差 (±の上限あり) に `videos.volume_offset` を足した量を、`play` (`videoId` を渡す) で mpv の `af` (`@loudness:lavfi=[volume=…]`、上げるときは `alimiter` も) にかける。loadfile の前に付け替える。補正や設定を変えたら再生中の動画にすぐ反映する。測っていない動画は再生を始めたときに裏で測り、`loudness://measured` を送る。補正は詳細画面と再生バーの `VolumeAdjust` で付ける
 - 整理画面の確認 (映像の情報・pHash・無音の簡易判定) と音量の測定は `useBackgroundChecks` が何もしていないときに裏で進める (設定 `background_checks`、既定 on)。急がない ffmpeg は `utils::background_command` で起動し、macOS では `taskpolicy -c utility` で優先度を下げる
-- AI タグ提案は tract-onnx で ONNX モデルを実行 (WD ViT Tagger v3)。モデルは `download_ai_model` でダウンロード
+- AI タグ提案 (ONNX) は今は使わないので外してある。外す前のコードは `feature/ai-tagging` ブランチ
 - rusqlite を直接使用 (tauri-plugin-sql は不使用)。SQL インジェクション対策でプリペアドステートメントを使う
 - ダウンロード URL は SSRF 対策でバリデーション済み (プライベート IP・localhost・mDNS ブロック)
 - mpv プロセス監視: `generation` カウンタで古いモニタスレッドを自動終了させる

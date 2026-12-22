@@ -1,4 +1,3 @@
-pub mod ai;
 pub mod link;
 pub mod db_export;
 pub mod db_groups;

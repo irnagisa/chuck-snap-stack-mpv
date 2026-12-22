@@ -44,8 +44,6 @@ export type Theme = 'light' | 'dark' | 'auto';
 
 export type CategoryMode = 'virtual' | 'sync';
 
-export type AiModelType = 'wd-tagger' | 'joytag';
-
 /** 再生中に変換をどうするか (src-tauri/src/commands/settings.rs の TranscodeDuringPlayback) */
 export type TranscodeDuringPlayback = 'continue' | 'throttle' | 'pause';
 
@@ -76,8 +74,6 @@ export interface AppSettings {
   hoverPreviewEnabled: boolean;
   language: Language;
   categoryMode: CategoryMode;
-  aiEnabled: boolean;
-  aiModelType: AiModelType;
   /** 何もしていないとき、整理画面の確認 (pHash・無音の簡易判定) を裏で少しずつ進める */
   backgroundChecks: boolean;
   /** 再生中の変換: そのまま続ける / 半分の時間だけ動かす / 止める */
@@ -101,8 +97,6 @@ const DEFAULTS: AppSettings = {
   hoverPreviewEnabled: true,
   language: "ja",
   categoryMode: 'virtual',
-  aiEnabled: false,
-  aiModelType: 'wd-tagger',
   backgroundChecks: true,
   transcodeDuringPlayback: 'continue',
   normalizeLoudness: true,
@@ -115,7 +109,6 @@ interface SettingsStore extends AppSettings {
   saveSettings: (settings: AppSettings) => Promise<void>;
   saveKeybindings: (bindings: KeyBindings) => Promise<void>;
   setCategoryMode: (mode: CategoryMode) => Promise<void>;
-  setAiModelType: (type: AiModelType) => Promise<void>;
 }
 
 async function syncToRust(settings: AppSettings) {
@@ -176,8 +169,6 @@ export const useSettingsStore = create<SettingsStore>((set) => ({
       hoverPreviewEnabled: map["hover_preview_enabled"] !== "false",
       language,
       categoryMode: (map["category_mode"] as CategoryMode | undefined) ?? 'virtual',
-      aiEnabled: map["ai_enabled"] === "true",
-      aiModelType: (map["ai_model_type"] as AiModelType | undefined) ?? 'wd-tagger',
       backgroundChecks: map["background_checks"] !== "false",
       transcodeDuringPlayback: TRANSCODE_DURING_PLAYBACK.find((v) => v === map["transcode_during_playback"]) ?? DEFAULTS.transcodeDuringPlayback,
       normalizeLoudness: map["normalize_loudness"] !== "false",
@@ -200,15 +191,14 @@ export const useSettingsStore = create<SettingsStore>((set) => ({
       autoPlayNext: settings.autoPlayNext,
       hoverPreviewEnabled: settings.hoverPreviewEnabled,
       language: settings.language,
-      aiEnabled: settings.aiEnabled,
     });
     await invoke("db_set_setting", { key: "background_checks", value: String(settings.backgroundChecks) });
     await invoke("db_set_setting", { key: "transcode_during_playback", value: settings.transcodeDuringPlayback });
     await invoke("db_set_setting", { key: "normalize_loudness", value: String(settings.normalizeLoudness) });
     await invoke("db_set_setting", { key: "loudness_target", value: String(LOUDNESS_TARGET_LUFS[settings.loudnessLevel]) });
     await i18n.changeLanguage(settings.language);
-    // categoryMode・aiModelType は独立したコマンドで管理するため上書きしない
-    set((state) => ({ ...settings, categoryMode: state.categoryMode, aiModelType: state.aiModelType }));
+    // categoryMode は独立したコマンドで管理するため上書きしない
+    set((state) => ({ ...settings, categoryMode: state.categoryMode }));
     await syncToRust(settings);
   },
 
@@ -220,10 +210,5 @@ export const useSettingsStore = create<SettingsStore>((set) => ({
   setCategoryMode: async (mode: CategoryMode) => {
     await invoke("db_set_setting", { key: "category_mode", value: mode });
     set({ categoryMode: mode });
-  },
-
-  setAiModelType: async (type: AiModelType) => {
-    await invoke("db_set_setting", { key: "ai_model_type", value: type });
-    set({ aiModelType: type });
   },
 }));

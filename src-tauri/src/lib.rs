@@ -1,11 +1,7 @@
-pub mod ai;
 pub mod commands;
 pub mod db;
-pub mod runtime;
-
 
 use tauri::Manager;
-use ai::AiTaggerState;
 use commands::download::DownloadState;
 use commands::window::MiniPlayerWindowState;
 use commands::mpv::MpvState;
@@ -41,26 +37,6 @@ pub fn run() {
                     }
                 });
             }
-            // ONNX Runtime 初期化 (OS ごとの dylib ロード)
-            // バックグラウンドスレッドで実行: CoreML dlopen が UI イベントループを必要とするため
-            // setup hook 内でブロックするとウィンドウが表示されない
-            {
-                let handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    eprintln!("[runtime] initialize_runtime() 開始");
-                    let started = std::time::Instant::now();
-                    match runtime::initialize_runtime(&handle) {
-                        Ok(()) => eprintln!(
-                            "[runtime] initialize_runtime() 完了 ({:.1}s)",
-                            started.elapsed().as_secs_f32()
-                        ),
-                        Err(e) => eprintln!(
-                            "ORT init failed ({:.1}s): {e}",
-                            started.elapsed().as_secs_f32()
-                        ),
-                    }
-                });
-            }
             Ok(())
         })
         .manage(MpvState::new())
@@ -71,7 +47,6 @@ pub fn run() {
         .manage(commands::ytdlp::YtdlpState::new())
         .manage(MiniPlayerWindowState::new())
         .manage(commands::webserver::WebServerState::new())
-        .manage(AiTaggerState::new())
         .invoke_handler(tauri::generate_handler![
             commands::library::scan::scan_directory,
             commands::library::thumbnails::generate_thumbnail,
@@ -244,11 +219,6 @@ pub fn run() {
             commands::loudness::set_volume_offset,
             commands::media_probe::get_videos_without_probe,
             commands::media_probe::probe_video_info,
-            // ai
-            commands::ai::check_ai_model_status,
-            commands::ai::download_ai_model,
-            commands::ai::uninstall_ai_model,
-            commands::ai::analyze_thumbnail_for_tags,
             commands::system::get_disk_info,
             commands::db_videos::home::db_get_random_video,
             commands::db_videos::list::db_find_video_page,
