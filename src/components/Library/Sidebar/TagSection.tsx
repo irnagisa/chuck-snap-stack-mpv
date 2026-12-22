@@ -1,4 +1,4 @@
-import { useMemo, useState, type KeyboardEvent } from "react";
+import { memo, useMemo, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ChevronRight, Pencil, Trash2, X } from "lucide-react";
 import { useTagStore } from "../../../store/useTagStore";
@@ -20,7 +20,8 @@ interface Props {
 
 type Editing = { kind: "tag" | "group"; id: number } | null;
 
-export function TagSection({ search, open, onOpenChange, selectedIds, onToggle }: Props) {
+/** memo: サイドバーの検索は useDeferredValue で遅らせて渡すので、打鍵だけでは描き直さない */
+export const TagSection = memo(function TagSection({ search, open, onOpenChange, selectedIds, onToggle }: Props) {
   const { t } = useTranslation();
   const tags = useTagStore((s) => s.tags);
   const tagCategories = useTagStore((s) => s.tagCategories);
@@ -280,7 +281,7 @@ export function TagSection({ search, open, onOpenChange, selectedIds, onToggle }
       {dialog}
     </>
   );
-}
+});
 
 /** タグの編集フォーム (グループの選択つき) */
 function TagEditForm({ tag, groups, onSave, onCancel }: {

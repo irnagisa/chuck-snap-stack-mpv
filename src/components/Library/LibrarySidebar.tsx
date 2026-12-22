@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/shallow";
 import { LayoutGrid, Search } from "lucide-react";
@@ -29,16 +29,20 @@ function loadSectionOpen(): SectionOpen {
 /** セクションの開閉状態 (次回起動時も保つ) */
 function useSectionOpen() {
   const [state, setState] = useState(loadSectionOpen);
-  const set = (id: SectionId) => (open: boolean) => setState((prev) => {
-    const next = { ...prev, [id]: open };
-    try {
-      localStorage.setItem(SECTIONS_KEY, JSON.stringify(next));
-    } catch {
-      // 保存できなくても動作には影響しない
-    }
-    return next;
-  });
-  return [state, set] as const;
+  // セクション (memo) に渡すので、セクションごとの関数は作り直さない
+  const setters = useMemo(() => {
+    const make = (id: SectionId) => (open: boolean) => setState((prev) => {
+      const next = { ...prev, [id]: open };
+      try {
+        localStorage.setItem(SECTIONS_KEY, JSON.stringify(next));
+      } catch {
+        // 保存できなくても動作には影響しない
+      }
+      return next;
+    });
+    return { playlist: make("playlist"), category: make("category"), folder: make("folder"), tag: make("tag") };
+  }, []);
+  return [state, (id: SectionId) => setters[id]] as const;
 }
 
 /**
@@ -49,6 +53,8 @@ function useSectionOpen() {
 export function LibrarySidebar() {
   const { t } = useTranslation();
   const [search, setSearch] = useState("");
+  // 絞り込みと一覧の描画は入力より後回しにして、タグ・カテゴリが多くても打鍵が詰まらないようにする
+  const deferredSearch = useDeferredValue(search);
   const [open, setOpen] = useSectionOpen();
 
   const {
@@ -81,7 +87,7 @@ export function LibrarySidebar() {
       />
 
       <nav className={styles.scroll} aria-label={t("sidebar.label")}>
-        {!search && (
+        {!deferredSearch && (
           <div className={styles.allRow}>
             <div className={styles.rowWrap}>
               <button
@@ -104,27 +110,27 @@ export function LibrarySidebar() {
         )}
 
         <PlaylistSection
-          search={search}
+          search={deferredSearch}
           open={open.playlist}
           onOpenChange={setOpen("playlist")}
           onOpenPlaylist={openPlaylist}
         />
         <CategorySection
-          search={search}
+          search={deferredSearch}
           open={open.category}
           onOpenChange={setOpen("category")}
           selectedId={filterCategoryId}
           onSelect={setCategoryFilter}
         />
         <FolderSection
-          search={search}
+          search={deferredSearch}
           open={open.folder}
           onOpenChange={setOpen("folder")}
           selectedDir={filterWatchDir}
           onSelect={setWatchDirFilter}
         />
         <TagSection
-          search={search}
+          search={deferredSearch}
           open={open.tag}
           onOpenChange={setOpen("tag")}
           selectedIds={filterTagIds}
