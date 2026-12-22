@@ -306,7 +306,7 @@ fn bench_search() {
             let mut total = 0i64;
             for _ in 0..runs {
                 let (w, p) = super::filter::build_where_clause(&conn, &filter);
-                let source = super::filter::video_source(&w, false);
+                let (source, p) = super::filter::video_source(&w, p, false);
                 total = conn.query_row(&format!("SELECT COUNT(*) FROM {source}"), rusqlite::params_from_iter(p.iter()), |r| r.get(0)).unwrap();
                 let mut stmt = conn.prepare(&format!("SELECT v.id FROM {source} ORDER BY v.created_at DESC, v.id DESC LIMIT 100")).unwrap();
                 let _: Vec<i64> = stmt.query_map(rusqlite::params_from_iter(p.iter()), |r| r.get(0)).unwrap().map(Result::unwrap).collect();
@@ -511,7 +511,7 @@ fn collapse_groups_keeps_one_representative_per_group() {
         json["filterCollapseGroups"] = serde_json::json!(true);
         let filter: super::filter::VideoFilter = serde_json::from_value(json).unwrap();
         let (where_clause, params) = super::filter::build_where_clause(conn, &filter);
-        let source = super::filter::video_source(&where_clause, true);
+        let (source, params) = super::filter::video_source(&where_clause, params, true);
         let mut stmt = conn.prepare(&format!("SELECT v.path FROM {source} ORDER BY v.id")).unwrap();
         stmt.query_map(rusqlite::params_from_iter(params), |r| r.get(0))
             .unwrap()

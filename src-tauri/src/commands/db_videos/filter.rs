@@ -254,22 +254,32 @@ pub(super) fn build_where_clause(
     (where_clause, params)
 }
 
-/// 絞り込み済みの動画を返す FROM 句の中身 (別名 `v`)。
+/// 絞り込み済みの動画を返す FROM 句の中身 (別名 `v`) と、その `?` に渡す値。
 /// `collapse` のときはグループごとに代表の 1 件だけを残す。代表は表紙が条件に合えば表紙、
 /// 合わなければグループ内の並び順で最初のもの。グループに入っていない動画はそのまま残る。
-pub(super) fn video_source(where_clause: &str, collapse: bool) -> String {
+///
+/// 順位を付けるのはグループに入っている動画だけにする (全件に付けると件数が多いとき遅く、
+/// 並び替えの索引も使えない)。条件が 2 回現れるので、値も 2 回分になる
+pub(super) fn video_source(
+    where_clause: &str,
+    params: Vec<rusqlite::types::Value>,
+    collapse: bool,
+) -> (String, Vec<rusqlite::types::Value>) {
     if !collapse {
-        return format!("videos v {where_clause}");
+        return (format!("videos v {where_clause}"), params);
     }
-    format!(
-        "(SELECT * FROM (
-            SELECT v.*, ROW_NUMBER() OVER (
-              PARTITION BY COALESCE(v.group_id, -v.id)
-              ORDER BY CASE WHEN v.id = g.cover_video_id THEN 0 ELSE 1 END,
-                       COALESCE(v.group_position, 0), v.id
-            ) AS group_rn
-            FROM videos v LEFT JOIN media_groups g ON g.id = v.group_id
-            {where_clause}
-          ) WHERE group_rn = 1) v"
-    )
+    let and = if where_clause.is_empty() { "WHERE".to_string() } else { format!("{where_clause} AND") };
+    let source = format!(
+        "videos v {and} (v.group_id IS NULL OR v.id IN (
+            SELECT id FROM (
+              SELECT v.id, ROW_NUMBER() OVER (
+                PARTITION BY v.group_id
+                ORDER BY CASE WHEN v.id = g.cover_video_id THEN 0 ELSE 1 END,
+                         COALESCE(v.group_position, 0), v.id
+              ) AS group_rn
+              FROM videos v LEFT JOIN media_groups g ON g.id = v.group_id
+              {and} v.group_id IS NOT NULL
+            ) WHERE group_rn = 1))"
+    );
+    (source, [params.clone(), params].concat())
 }
