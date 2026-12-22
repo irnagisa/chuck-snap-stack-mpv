@@ -20,6 +20,13 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     if version < 3 {
         inbox_to_new(conn)?;
     }
+    // v3 → v4: videos.volume_offset を足した (media_loudness は `init_db` の create_tables が作る)。
+    // 版を付ける前の DB は upgrade_unversioned で今のスキーマに作り直したので、もう列がある
+    if !column_exists(conn, "videos", "volume_offset")? {
+        conn.execute("ALTER TABLE videos ADD COLUMN volume_offset REAL NOT NULL DEFAULT 0", [])?;
+    }
+    // v4 → v5: media_file_identity を足しただけ (テーブルは `init_db` の create_tables が作る。
+    // 今ある項目の記録は db_fill_file_identities が埋める)
     Ok(())
 }
 
@@ -312,6 +319,43 @@ mod tests {
         // 2 回目も何もしない
         init_db(&conn).unwrap();
         assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn v4_db_gets_file_identity_table() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO videos (path) VALUES ('/a.mp4');
+             DROP TABLE media_file_identity;
+             PRAGMA user_version = 4;",
+        )
+        .unwrap();
+        init_db(&conn).unwrap();
+        assert!(table_exists(&conn, "media_file_identity").unwrap());
+        assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
+        let videos: i64 = conn.query_row("SELECT COUNT(*) FROM videos", [], |r| r.get(0)).unwrap();
+        assert_eq!(videos, 1);
+    }
+
+    #[test]
+    fn v3_db_gets_volume_offset_column() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        // v3 の videos (volume_offset が無い) に作り直す
+        conn.execute_batch(
+            "DROP TABLE media_loudness;
+             ALTER TABLE videos DROP COLUMN volume_offset;
+             INSERT INTO videos (id, path) VALUES (1, '/a');
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+        init_db(&conn).unwrap();
+        let offset: f64 = conn.query_row("SELECT volume_offset FROM videos WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(offset, 0.0);
+        assert!(table_exists(&conn, "media_loudness").unwrap());
+        // もう一度開いても足し直さない
+        init_db(&conn).unwrap();
     }
 
     #[test]

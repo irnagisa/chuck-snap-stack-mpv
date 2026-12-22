@@ -5,7 +5,7 @@ use super::migrations;
 /// スキーマの版。`PRAGMA user_version` に入れる。
 /// 列やテーブルを変えるときは `TABLES` / `INDEXES` を直し、版を 1 つ上げて `migrations::migrate` に
 /// 前の版からの書き換えを足す。
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// 今の版のテーブル。新しく作る DB はこれと `INDEXES` だけで出来上がる。
 ///
@@ -67,7 +67,8 @@ CREATE TABLE IF NOT EXISTS videos (
   last_viewed_at        TEXT,
   file_size             INTEGER,                       -- bytes (ソート用キャッシュ)
   group_id              INTEGER REFERENCES media_groups(id) ON DELETE SET NULL,
-  group_position        INTEGER                        -- グループ内の並び順
+  group_position        INTEGER,                       -- グループ内の並び順
+  volume_offset         REAL NOT NULL DEFAULT 0        -- 再生するときの音量の補正 (dB、手で付けたもの)
 );
 
 -- 関連ファイルのまとまり (シリーズ・同じ内容の別パターン)。videos.group_id から参照する
@@ -130,6 +131,28 @@ CREATE TABLE IF NOT EXISTS media_transcode_discarded (
   PRIMARY KEY (video_id, mode)
 );
 
+-- 測った音量 (commands/loudness.rs)。再生するときに動画どうしの音量の差をならすのに使う。
+-- loudness_key は測ったときの「サイズ:更新日時(ns)」で、サイズが videos.file_size と食い違えば測り直す
+CREATE TABLE IF NOT EXISTS media_loudness (
+  video_id     INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+  loudness_key TEXT NOT NULL,
+  lufs         REAL,                                   -- 統合ラウドネス。NULL = 音がない
+  peak_db      REAL,                                   -- 最大の標本値 (dBFS)
+  sampled      INTEGER NOT NULL DEFAULT 0,             -- 1 = 何か所かを読んだだけの見積もり
+  measured_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ファイルの同一性 (commands/file_identity.rs)。名前の変更・移動のあとも項目を同じファイルに結び付けるのに使う。
+-- ほかのキャッシュと違い、ファイルが消えた後では取り直せないので消さないこと。
+-- identity_key は記録したときの「サイズ:更新日時(ns)」で、inode と合わせて一致したときだけ同じファイルとみなす
+CREATE TABLE IF NOT EXISTS media_file_identity (
+  video_id     INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+  dev          INTEGER NOT NULL,                       -- デバイス番号 (st_dev)
+  ino          INTEGER NOT NULL,                       -- inode (st_ino)
+  identity_key TEXT NOT NULL,
+  recorded_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS video_tags (
   video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
   tag_id   INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
@@ -175,6 +198,7 @@ CREATE INDEX IF NOT EXISTS idx_videos_media_type     ON videos(media_type);
 CREATE INDEX IF NOT EXISTS idx_videos_file_size      ON videos(file_size);
 CREATE INDEX IF NOT EXISTS idx_videos_group_id       ON videos(group_id);
 CREATE INDEX IF NOT EXISTS idx_video_tags_tag_id     ON video_tags(tag_id);
+CREATE INDEX IF NOT EXISTS idx_media_file_identity_dev_ino ON media_file_identity(dev, ino);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_categories_unique_root
   ON categories(name) WHERE parent_id IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_categories_unique_child

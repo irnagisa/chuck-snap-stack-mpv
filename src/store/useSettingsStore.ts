@@ -51,6 +51,18 @@ export type TranscodeDuringPlayback = 'continue' | 'throttle' | 'pause';
 
 const TRANSCODE_DURING_PLAYBACK: readonly TranscodeDuringPlayback[] = ['continue', 'throttle', 'pause'];
 
+/** 動画の音量を揃えるときの目標: 小さめ / ふつう / 大きめ */
+export type LoudnessLevel = 'quiet' | 'normal' | 'loud';
+
+/** 目標の音量 (LUFS)。Rust の `loudness_target` に渡す */
+export const LOUDNESS_TARGET_LUFS: Record<LoudnessLevel, number> = { quiet: -23, normal: -18, loud: -14 };
+
+function loudnessLevelFromSetting(value: string | undefined): LoudnessLevel {
+  const lufs = Number(value);
+  const found = (Object.keys(LOUDNESS_TARGET_LUFS) as LoudnessLevel[]).find((k) => LOUDNESS_TARGET_LUFS[k] === lufs);
+  return found ?? 'normal';
+}
+
 export interface AppSettings {
   mpvPath: string;
   ffmpegPath: string;
@@ -70,6 +82,10 @@ export interface AppSettings {
   backgroundChecks: boolean;
   /** 再生中の変換: そのまま続ける / 半分の時間だけ動かす / 止める */
   transcodeDuringPlayback: TranscodeDuringPlayback;
+  /** 動画ごとの音量の差をならす (測った音量に合わせて上げ下げする) */
+  normalizeLoudness: boolean;
+  /** ならすときの目標の音量 */
+  loudnessLevel: LoudnessLevel;
 }
 
 const DEFAULTS: AppSettings = {
@@ -89,6 +105,8 @@ const DEFAULTS: AppSettings = {
   aiModelType: 'wd-tagger',
   backgroundChecks: true,
   transcodeDuringPlayback: 'continue',
+  normalizeLoudness: true,
+  loudnessLevel: 'normal',
 };
 
 interface SettingsStore extends AppSettings {
@@ -107,6 +125,8 @@ async function syncToRust(settings: AppSettings) {
     ffprobePath: settings.ffprobePath,
     ytdlpPath: settings.ytdlpPath,
     transcodeDuringPlayback: settings.transcodeDuringPlayback,
+    normalizeLoudness: settings.normalizeLoudness,
+    loudnessTarget: LOUDNESS_TARGET_LUFS[settings.loudnessLevel],
   });
 }
 
@@ -160,6 +180,8 @@ export const useSettingsStore = create<SettingsStore>((set) => ({
       aiModelType: (map["ai_model_type"] as AiModelType | undefined) ?? 'wd-tagger',
       backgroundChecks: map["background_checks"] !== "false",
       transcodeDuringPlayback: TRANSCODE_DURING_PLAYBACK.find((v) => v === map["transcode_during_playback"]) ?? DEFAULTS.transcodeDuringPlayback,
+      normalizeLoudness: map["normalize_loudness"] !== "false",
+      loudnessLevel: loudnessLevelFromSetting(map["loudness_target"]),
     };
 
     set({ ...settings, isLoaded: true });
@@ -182,6 +204,8 @@ export const useSettingsStore = create<SettingsStore>((set) => ({
     });
     await invoke("db_set_setting", { key: "background_checks", value: String(settings.backgroundChecks) });
     await invoke("db_set_setting", { key: "transcode_during_playback", value: settings.transcodeDuringPlayback });
+    await invoke("db_set_setting", { key: "normalize_loudness", value: String(settings.normalizeLoudness) });
+    await invoke("db_set_setting", { key: "loudness_target", value: String(LOUDNESS_TARGET_LUFS[settings.loudnessLevel]) });
     await i18n.changeLanguage(settings.language);
     // categoryMode・aiModelType は独立したコマンドで管理するため上書きしない
     set((state) => ({ ...settings, categoryMode: state.categoryMode, aiModelType: state.aiModelType }));

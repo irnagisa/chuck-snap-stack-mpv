@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU16, Ordering};
 
 use axum::{
     body::Body,
@@ -22,14 +22,15 @@ use tower_http::cors::{Any, CorsLayer};
 
 pub struct WebServerState {
     handle: tokio::sync::Mutex<Option<JoinHandle<()>>>,
-    port: Mutex<Option<u16>>,
+    /// 動いているポート。0 = 止まっている (実際に開くポートが 0 になることはない)
+    port: AtomicU16,
 }
 
 impl WebServerState {
     pub fn new() -> Self {
         Self {
             handle: tokio::sync::Mutex::new(None),
-            port: Mutex::new(None),
+            port: AtomicU16::new(0),
         }
     }
 }
@@ -462,7 +463,7 @@ pub async fn start_web_server(
     });
 
     *handle = Some(server_handle);
-    *state.port.lock().unwrap() = Some(actual_port);
+    state.port.store(actual_port, Ordering::SeqCst);
 
     Ok(actual_port)
 }
@@ -473,13 +474,13 @@ pub async fn stop_web_server(state: tauri::State<'_, WebServerState>) -> Result<
     if let Some(h) = handle.take() {
         h.abort();
     }
-    *state.port.lock().unwrap() = None;
+    state.port.store(0, Ordering::SeqCst);
     Ok(())
 }
 
 #[tauri::command]
 pub fn get_web_server_port(state: tauri::State<'_, WebServerState>) -> Option<u16> {
-    *state.port.lock().unwrap()
+    Some(state.port.load(Ordering::SeqCst)).filter(|&p| p != 0)
 }
 
 /// LAN 向けのローカル IP アドレスを返す
