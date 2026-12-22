@@ -15,6 +15,11 @@ export const config: WebdriverIO.Config = {
   connectionRetryTimeout: 120000,
   connectionRetryCount: 3,
   services: [['tauri', { appBinaryPath: binaryPath, driverProvider: 'embedded' }]],
+  // tauri-service は要素を探すたびに前面のウィンドウをアプリに問い合わせる。このアプリでは応えられず
+  // (withGlobalTauri off) 毎回 5 秒待つ。ウィンドウを明示的に選ぶと問い合わせをやめるので、始めに一度選んでおく
+  beforeSuite: async () => {
+    await browser.switchToWindow(await browser.getWindowHandle())
+  },
   framework: 'mocha',
   reporters: ['spec'],
   mochaOpts: {

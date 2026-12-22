@@ -7,6 +7,6 @@ if (!spec) throw new Error('SPEC env is required (use driver.sh run <spec.ts>)')
 export const config = {
   ...base,
   specs: [spec],
-  // tauri-service は要素の検索・クリックのたびに約 5 秒待つので、mocha の既定 60 秒では足りない
+  // 再生や負荷を確かめる spec は長くかかるので、mocha の既定 60 秒では足りない
   mochaOpts: { ui: 'bdd', timeout: 900000 },
 }
