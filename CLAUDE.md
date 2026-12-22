@@ -440,6 +440,7 @@ unlisten();
 - AV1 変換は SVT-AV1 (`libsvtav1`) を優先し、無い ffmpeg (evermeet.cx の Intel Mac 向けビルドなど) では libaom (`libaom-av1`) で代わりにする。使えるエンコーダーは `ffmpeg -encoders` で調べる
 - HEVC 変換 (`hevc_videotoolbox`) は Intel Mac で画質指定 `-q:v` が使えないためビットレート指定にしている。8 ビット入力は `-pix_fmt nv12` を明示しないと失敗する。libopus は `5.1(side)` 等の配置を受け付けないので `aformat` で並べ替える
 - サムネイルは WebP 形式で生成 (ffmpeg 使用、`webp_thumb::ffmpeg_to_webp` を通す)。WebP の書き出しには libwebp 入りの ffmpeg が要るが、Homebrew の `ffmpeg` など libwebp なしの配布もあるため、書けない ffmpeg では PNG で取り出して `webp` クレートで非可逆 WebP にする。フロントエンドへは asset プロトコルで渡す
+- 動画のサムネイルは速さのため、決まった位置以降の最初のキーフレームから作る (`-skip_frame nokey`)。同じ内容でも変換すると別の場面になりうるので、動画の pHash はサムネイルから計算せず、決まった位置 (`thumbnails::representative_seek`) ちょうどのフレームを取り出して計算する
 - 重複の検出は整理画面の「重複」だけ (`get_duplicate_groups`、中身の一致 + pHash)。ヘッダーの重複ボタンも `openDuplicates` で同じ画面を開く。サムネイルを押すと `DuplicatePreviewDialog` で実際のファイルを見られる。1 本に似た動画を探すのは詳細画面の `db_find_similar_to_video`。pHash は `db_compute_video_phash` で `media_phash` に保存
 - 計算し直せる解析結果のキャッシュを新しく持つときは、`videos` に列を足さず別テーブル (`media_probe` / `media_phash` のように video_id を主キー・ON DELETE CASCADE) にする
 - スキーマは `db/schema.rs` の `TABLES` / `INDEXES` が今の版のすべて。版は `PRAGMA user_version` (`SCHEMA_VERSION`) で持ち、変えるときは版を上げて `db/migrations.rs` の `migrate` に前の版からの書き換えを足す

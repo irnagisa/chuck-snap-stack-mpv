@@ -55,7 +55,7 @@ pub async fn db_fetch_videos(
     }
     let conn = state.conn_read()?;
     let (where_clause, params) = build_where_clause(&conn, &filter);
-    let source = video_source(&where_clause, filter.filter_collapse_groups);
+    let (source, params) = video_source(&where_clause, params, filter.filter_collapse_groups);
 
     let total_count: i64 = {
         let sql = format!("SELECT COUNT(*) FROM {source}");
@@ -130,7 +130,7 @@ pub async fn db_fetch_all_for_shuffle(
     }
     let conn = state.conn_read()?;
     let (where_clause, params) = build_where_clause(&conn, &filter);
-    let source = video_source(&where_clause, filter.filter_collapse_groups);
+    let (source, params) = video_source(&where_clause, params, filter.filter_collapse_groups);
 
     let sort_col = sort_column(&filter.filter_sort_by, filter.filter_sort_seed);
     let dir = if filter.filter_sort_order == "asc" { "ASC" } else { "DESC" };
@@ -158,7 +158,7 @@ pub async fn db_find_video_page(
     }
     let conn = state.conn_read()?;
     let (where_clause, params) = build_where_clause(&conn, &filter);
-    let source = video_source(&where_clause, filter.filter_collapse_groups);
+    let (source, params) = video_source(&where_clause, params, filter.filter_collapse_groups);
 
     let sort_col = sort_column(&filter.filter_sort_by, filter.filter_sort_seed);
     let dir = if filter.filter_sort_order == "asc" { "ASC" } else { "DESC" };
