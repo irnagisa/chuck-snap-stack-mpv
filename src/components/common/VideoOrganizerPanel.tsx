@@ -1,4 +1,4 @@
-import { memo, useState, useEffect, useRef, useMemo } from 'react';
+import { memo, useState, useEffect, useRef, useMemo, useDeferredValue } from 'react';
 import { useShallow } from 'zustand/shallow';
 import { useTranslation } from 'react-i18next';
 import { useTagStore, buildCategoryTree, flattenCategoryTree, getCategoryPath } from '../../store/useTagStore';
@@ -9,7 +9,8 @@ import { toast } from '../../store/useToastStore';
 import { TagBadge, tagColorStyle } from '../Library/TagBadge';
 import { ColorSwatches, TAXONOMY_COLORS } from '../Library/ColorSwatches';
 import { IconPicker, MediaIcon } from '../../lib/mediaIcons';
-import type { Video, Tag } from '../../types';
+import { useLatestCallback } from '../../hooks/useLatestCallback';
+import type { Video, Tag, Category } from '../../types';
 import { ChevronDown, Plus, Search, Star, X } from "lucide-react";
 import { Button, Input } from "../ui";
 import styles from './VideoOrganizerPanel.module.css';
@@ -98,21 +99,24 @@ export const VideoOrganizerPanel = memo(function VideoOrganizerPanel({ video, de
 
   const selectedCategory = categoryId ? (categories.find((c) => c.id === Number(categoryId)) ?? null) : null;
   const flatCategories = useMemo(() => flattenCategoryTree(buildCategoryTree(categories)), [categories]);
+  // 候補の絞り込みと一覧の描画は入力より後回しにして、タグ・カテゴリが多くても打鍵が詰まらないようにする
+  const deferredCategoryInput = useDeferredValue(categoryInput);
   const filteredCategories = useMemo(() => {
-    if (!categoryInput) return flatCategories;
-    return flatCategories.filter(({ category }) =>
-      category.name.toLowerCase().includes(categoryInput.toLowerCase())
-    );
-  }, [flatCategories, categoryInput]);
+    if (!deferredCategoryInput) return flatCategories;
+    const q = deferredCategoryInput.toLowerCase();
+    return flatCategories.filter(({ category }) => category.name.toLowerCase().includes(q));
+  }, [flatCategories, deferredCategoryInput]);
   const showCategorySuggestions = categoryInputFocused || categoryInput.length > 0;
 
+  const deferredTagInput = useDeferredValue(tagInput);
   const filteredSuggestions = useMemo(() => {
     const unassigned = tags.filter((tag) => !currentTags.some((ct) => ct.id === tag.id));
-    const filtered = tagInput
-      ? unassigned.filter((tag) => tag.name.toLowerCase().includes(tagInput.toLowerCase()))
+    const q = deferredTagInput.toLowerCase();
+    const filtered = q
+      ? unassigned.filter((tag) => tag.name.toLowerCase().includes(q))
       : unassigned;
     return filtered.sort((a, b) => (tagUsageCounts[b.id] ?? 0) - (tagUsageCounts[a.id] ?? 0));
-  }, [tags, currentTags, tagInput, tagUsageCounts]);
+  }, [tags, currentTags, deferredTagInput, tagUsageCounts]);
 
   const exactMatch = tags.some((tag) => tag.name.toLowerCase() === tagInput.toLowerCase());
   const showSuggestions = tagInputFocused || tagInput.length > 0;
@@ -171,6 +175,15 @@ export const VideoOrganizerPanel = memo(function VideoOrganizerPanel({ video, de
   const handleRemoveTag = async (tagId: number) => {
     await saveTag(tagId, removeTagFromVideo);
   };
+
+  // 候補一覧 (memo) に渡すので参照を変えない
+  const handlePickTag = useLatestCallback((tag: Tag) => void handleAddTag(tag));
+  const handlePickCategory = useLatestCallback((cat: Category) => {
+    setCategoryInput('');
+    setCategoryInputFocused(false);
+    categoryInputRef.current?.blur();
+    void handleCategoryChange(cat.id.toString());
+  });
 
   const handleCategoryChange = async (value: string) => {
     const request = ++categoryRequestRef.current;
@@ -301,28 +314,11 @@ export const VideoOrganizerPanel = memo(function VideoOrganizerPanel({ video, de
               {filteredCategories.length === 0 ? (
                 <p className={styles.menuEmpty}>{t('detail.noCategoryOptions')}</p>
               ) : (
-                filteredCategories.map(({ category: cat, depth }) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    role="option"
-                    aria-selected={selectedCategory?.id === cat.id}
-                    className={styles.menuItem}
-                    data-selected={selectedCategory?.id === cat.id || undefined}
-                    style={{ paddingInlineStart: `calc(var(--space-2) + ${depth * 14}px)` }}
-                    onClick={() => {
-                      setCategoryInput('');
-                      setCategoryInputFocused(false);
-                      categoryInputRef.current?.blur();
-                      void handleCategoryChange(cat.id.toString());
-                    }}
-                  >
-                    <span className={styles.iconBadge} style={tagColorStyle(cat.color)}>
-                      <MediaIcon icon={cat.icon ?? 'folder'} className={styles.badgeIcon} />
-                    </span>
-                    <span className={styles.menuText}>{cat.name}</span>
-                  </button>
-                ))
+                <CategoryOptions
+                  items={filteredCategories}
+                  selectedId={selectedCategory?.id ?? null}
+                  onPick={handlePickCategory}
+                />
               )}
             </div>
           )}
@@ -375,27 +371,10 @@ export const VideoOrganizerPanel = memo(function VideoOrganizerPanel({ video, de
           {showSuggestions && (
             // カテゴリと同じく mousedown を止めて、選ぶ前に閉じないようにする
             <div className={styles.menu} role="listbox" onMouseDown={(e) => e.preventDefault()}>
-              {filteredSuggestions.length === 0 && !tagInput && (
+              {filteredSuggestions.length === 0 && !deferredTagInput && (
                 <p className={styles.menuEmpty}>{t('detail.noTagsAvailable')}</p>
               )}
-              {filteredSuggestions.map((tag) => (
-                <button
-                  key={tag.id}
-                  type="button"
-                  role="option"
-                  aria-selected={false}
-                  className={styles.menuItem}
-                  onClick={() => void handleAddTag(tag)}
-                >
-                  <span className={styles.iconBadge} style={tagColorStyle(tag.color)}>
-                    <MediaIcon icon={tag.icon ?? 'tag'} className={styles.badgeIcon} />
-                  </span>
-                  <span className={styles.menuText}>{tag.name}</span>
-                  {(tagUsageCounts[tag.id] ?? 0) > 0 && (
-                    <span className={styles.count}>{t('detail.tagUsage', { count: tagUsageCounts[tag.id] })}</span>
-                  )}
-                </button>
-              ))}
+              <TagOptions tags={filteredSuggestions} usageCounts={tagUsageCounts} onPick={handlePickTag} />
               {tagInput && !exactMatch && (
                 // 新規作成: 色とアイコンを選んで作る (input の blur で閉じないよう mousedown を止める)
                 <div className={styles.create}>
@@ -421,4 +400,56 @@ export const VideoOrganizerPanel = memo(function VideoOrganizerPanel({ video, de
       </div>
     </div>
   );
+});
+
+/** カテゴリの候補一覧。memo して、入力欄の打鍵では描き直さず絞り込みが変わったときだけ描く */
+const CategoryOptions = memo(function CategoryOptions({ items, selectedId, onPick }: {
+  items: { category: Category; depth: number }[];
+  selectedId: number | null;
+  onPick: (category: Category) => void;
+}) {
+  return items.map(({ category: cat, depth }) => (
+    <button
+      key={cat.id}
+      type="button"
+      role="option"
+      aria-selected={selectedId === cat.id}
+      className={styles.menuItem}
+      data-selected={selectedId === cat.id || undefined}
+      style={{ paddingInlineStart: `calc(var(--space-2) + ${depth * 14}px)` }}
+      onClick={() => onPick(cat)}
+    >
+      <span className={styles.iconBadge} style={tagColorStyle(cat.color)}>
+        <MediaIcon icon={cat.icon ?? 'folder'} className={styles.badgeIcon} />
+      </span>
+      <span className={styles.menuText}>{cat.name}</span>
+    </button>
+  ));
+});
+
+/** タグの候補一覧 (使われている数の多い順)。CategoryOptions と同じく memo する */
+const TagOptions = memo(function TagOptions({ tags, usageCounts, onPick }: {
+  tags: Tag[];
+  usageCounts: Record<number, number>;
+  onPick: (tag: Tag) => void;
+}) {
+  const { t } = useTranslation();
+  return tags.map((tag) => (
+    <button
+      key={tag.id}
+      type="button"
+      role="option"
+      aria-selected={false}
+      className={styles.menuItem}
+      onClick={() => onPick(tag)}
+    >
+      <span className={styles.iconBadge} style={tagColorStyle(tag.color)}>
+        <MediaIcon icon={tag.icon ?? 'tag'} className={styles.badgeIcon} />
+      </span>
+      <span className={styles.menuText}>{tag.name}</span>
+      {(usageCounts[tag.id] ?? 0) > 0 && (
+        <span className={styles.count}>{t('detail.tagUsage', { count: usageCounts[tag.id] })}</span>
+      )}
+    </button>
+  ));
 });

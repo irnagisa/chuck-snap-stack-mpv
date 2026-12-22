@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, FolderMinus, FolderPlus, Pencil, Trash2 } from "lucide-react";
 import { buildCategoryTree, flattenCategoryTree, getCategoryDescendantIds, useTagStore } from "../../../store/useTagStore";
@@ -23,7 +23,8 @@ interface Props {
 /** 編集中のポップオーバー: 既存カテゴリの編集か、そのカテゴリの下への追加 */
 type Editing = { kind: "edit" | "addChild"; id: number } | null;
 
-export function CategorySection({ search, open, onOpenChange, selectedId, onSelect }: Props) {
+/** memo: サイドバーの検索は useDeferredValue で遅らせて渡すので、打鍵だけでは描き直さない */
+export const CategorySection = memo(function CategorySection({ search, open, onOpenChange, selectedId, onSelect }: Props) {
   const { t } = useTranslation();
   const categories = useTagStore((s) => s.categories);
   const createCategory = useTagStore((s) => s.createCategory);
@@ -261,7 +262,7 @@ export function CategorySection({ search, open, onOpenChange, selectedId, onSele
     {dialog}
     </>
   );
-}
+});
 
 /** 既存カテゴリの編集フォーム (親カテゴリの選択つき) */
 function CategoryEditForm({ category, parentSelect, onSave, onDone }: {
