@@ -7,6 +7,8 @@
   .app {
     display: flex;
     flex-direction: column;
+    /* 隠した通常の画面 (.parked) がはみ出さないように切り取る基準 */
+    position: relative;
     height: 100vh;
     overflow: hidden;
     background: var(--color-bg-app);
@@ -19,6 +21,16 @@
     flex-direction: column;
     flex: 1;
     min-height: 0;
+  }
+
+  /* ミニプレイヤーの間、元の大きさのまま隠しておく通常の画面 (大きさは MiniPlayerSwitch が指定) */
+  .parked {
+    position: absolute;
+    top: 0;
+    left: 0;
+    flex: none;
+    content-visibility: hidden;
+    pointer-events: none;
   }
 
   .body {

@@ -77,6 +77,34 @@ interface PlayerActions {
 // モジュールレベルで一度だけリスナーを登録する
 let listenersInitialized = false;
 
+/** 窓を元の大きさに戻してから、画面に resize が届くのを待つ上限 */
+const RESIZE_WAIT_MS = 150;
+let leavingMiniPlayer: Promise<void> | null = null;
+
+/**
+ * ミニプレイヤーの窓を元の大きさに戻し、画面に届くまで待つ。
+ * 小さい窓のまま通常の画面を作ると、広がったあとに全部配置し直すことになって重いので、先に窓を広げる。
+ * 戻している途中にもう一度呼ばれたら同じ処理を待つ (2 度戻すと覚えていた元の大きさが失われる)
+ */
+function restoreWindowFromMini(): Promise<void> {
+  leavingMiniPlayer ??= (async () => {
+    const resized = new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        window.removeEventListener('resize', done);
+        resolve();
+      };
+      const timer = setTimeout(done, RESIZE_WAIT_MS);
+      window.addEventListener('resize', done);
+    });
+    await invoke('exit_mini_player');
+    await resized;
+  })().finally(() => {
+    leavingMiniPlayer = null;
+  });
+  return leavingMiniPlayer;
+}
+
 // シークしてから mpv がその位置を返すまでのあいだ、シーク前の位置のイベントでシークバーが戻らないようにする。
 // 変換中など CPU が混んでいると mpv の返事が遅れ、古い位置のイベントが後から届く
 const SEEK_SETTLE_TOLERANCE = 1.5; // 秒。この範囲の位置が届いたら mpv が追いついたとみなす
@@ -138,9 +166,7 @@ function initListeners(
     if (currentVideo && playbackTime > 0) {
       await useLibraryStore.getState().updateProgress(currentVideo.id, playbackTime);
     }
-    if (isMiniPlayer) {
-      invoke('exit_mini_player').catch(console.error);
-    }
+    if (isMiniPlayer) await restoreWindowFromMini().catch(console.error);
     set({
       currentVideo: null,
       playbackTime: 0,
@@ -309,14 +335,13 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
       if (currentVideo && playbackTime > 0) {
         await useLibraryStore.getState().updateProgress(currentVideo.id, playbackTime);
       }
-      if (isMiniPlayer) {
-        invoke('exit_mini_player').catch(console.error);
-      }
+      const restored = isMiniPlayer ? restoreWindowFromMini().catch(console.error) : null;
       try {
         await invoke('quit_mpv');
       } catch {
         // mpv が既に終了していても続行
       }
+      await restored;
       set({
         currentVideo: null,
         playbackTime: 0,
@@ -369,14 +394,18 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
     },
 
     toggleMiniPlayer: () => {
-      const next = !get().isMiniPlayer;
-      set({ isMiniPlayer: next });
-      const cmd = next ? 'enter_mini_player' : 'exit_mini_player';
-      const args = next ? { size: get().miniPlayerSize } : undefined;
-      invoke(cmd, args).catch((e: unknown) => {
-        console.error(`[toggleMiniPlayer] ${cmd} 失敗:`, e);
+      if (get().isMiniPlayer) {
+        // 失敗したらミニプレイヤーのまま
+        restoreWindowFromMini()
+          .then(() => set({ isMiniPlayer: false }))
+          .catch((e: unknown) => console.error('[toggleMiniPlayer] exit_mini_player 失敗:', e));
+        return;
+      }
+      set({ isMiniPlayer: true });
+      invoke('enter_mini_player', { size: get().miniPlayerSize }).catch((e: unknown) => {
+        console.error('[toggleMiniPlayer] enter_mini_player 失敗:', e);
         // invoke 失敗時はステートを元に戻す
-        set({ isMiniPlayer: !next });
+        set({ isMiniPlayer: false });
       });
     },
 

@@ -429,3 +429,48 @@ describe('startingVideo (mpv の起動を待つ間の表示)', () => {
     await done;
   });
 });
+
+describe('ミニプレイヤーから戻る', () => {
+  const mockInvoke = vi.mocked(invoke);
+  const exitCalls = () => mockInvoke.mock.calls.filter(([cmd]) => cmd === 'exit_mini_player').length;
+
+  beforeEach(() => {
+    mockInvoke.mockReset();
+    mockInvoke.mockResolvedValue(undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    usePlayerStore.setState({ isMiniPlayer: true });
+  });
+
+  it('窓が広がってから通常の画面に替え、続けて押しても 1 度しか戻さない', async () => {
+    usePlayerStore.getState().toggleMiniPlayer();
+    usePlayerStore.getState().toggleMiniPlayer();
+    await Promise.resolve();
+    expect(usePlayerStore.getState().isMiniPlayer).toBe(true);
+
+    window.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => expect(usePlayerStore.getState().isMiniPlayer).toBe(false));
+    expect(exitCalls()).toBe(1);
+  });
+
+  it('resize が届かなくても (大きさが変わらないとき) 戻る', async () => {
+    usePlayerStore.getState().toggleMiniPlayer();
+    await vi.waitFor(() => expect(usePlayerStore.getState().isMiniPlayer).toBe(false));
+  });
+
+  it('窓を戻せなければミニプレイヤーのまま', async () => {
+    mockInvoke.mockRejectedValue('失敗');
+    usePlayerStore.getState().toggleMiniPlayer();
+    await vi.waitFor(() => expect(console.error).toHaveBeenCalled());
+    expect(usePlayerStore.getState().isMiniPlayer).toBe(true);
+  });
+
+  it('再生を終えたときも、窓を戻してから通常の画面に替える', async () => {
+    const done = usePlayerStore.getState().quit();
+    await Promise.resolve();
+    expect(usePlayerStore.getState().isMiniPlayer).toBe(true);
+    window.dispatchEvent(new Event('resize'));
+    await done;
+    expect(usePlayerStore.getState().isMiniPlayer).toBe(false);
+    expect(exitCalls()).toBe(1);
+  });
+});

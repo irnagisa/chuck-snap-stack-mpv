@@ -15,7 +15,6 @@ import { useTheme } from "./hooks/useTheme";
 import { useModalStore } from "./store/useModalStore";
 import { useLibraryViewStore } from "./store/useLibraryViewStore";
 import { PlayerControls } from "./components/Player/PlayerControls";
-import { MiniPlayer } from "./components/Player/MiniPlayer";
 import { LibraryGrid } from "./components/Library/LibraryGrid";
 import type { LibraryViewHandle } from "./components/Library/LibraryGrid";
 import { LibraryList } from "./components/Library/LibraryList";
@@ -33,6 +32,7 @@ import { HomeView } from "./components/Home/HomeView";
 import {
   DetailPlaceholder,
   DropOverlay,
+  MiniPlayerSwitch,
   Pagination,
   ThreePaneLayout,
   layoutStyles as styles,
@@ -44,6 +44,11 @@ import { FolderPlus, SearchX } from "lucide-react";
 type MainView = "home" | "library";
 
 const { viewEnter } = motionPresets;
+
+function MainToasts() {
+  const isMiniPlayer = usePlayerStore((s) => s.isMiniPlayer);
+  return isMiniPlayer ? null : <ToastContainer />;
+}
 
 function App() {
   const { t } = useTranslation();
@@ -91,7 +96,6 @@ function App() {
     })));
 
   const currentVideo = usePlayerStore((s) => s.currentVideo);
-  const isMiniPlayer = usePlayerStore((s) => s.isMiniPlayer);
   const playWithQueue = usePlayerStore((s) => s.playWithQueue);
 
   const { openBulkModal, openAddToPlaylist, openDetailVideo, detailVideo, closeDetailVideo, closeAll } =
@@ -195,16 +199,10 @@ function App() {
   }, [detailVideo?.id]);
 
   // ミニプレイヤーから戻ったら、最後に再生していた動画のページ・位置に合わせる
-  // (ライブラリはマウントし直し、ウィンドウも元の大きさに戻るので、列数が決まるのを待ってからスクロールする)
-  const wasMiniPlayerRef = useRef(isMiniPlayer);
-  useEffect(() => {
-    const wasMini = wasMiniPlayerRef.current;
-    wasMiniPlayerRef.current = isMiniPlayer;
-    if (!wasMini || isMiniPlayer) return;
+  const handleReturnFromMini = () => {
     const targetId = usePlayerStore.getState().currentVideo?.id;
-    if (targetId != null) revealVideo(targetId, 400);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMiniPlayer]);
+    if (targetId != null) revealVideo(targetId);
+  };
 
   // ページ移動後に pendingScroll を消化
   useEffect(() => {
@@ -358,12 +356,8 @@ function App() {
 
   return (
     <main className={styles.app}>
-      {isMiniPlayer ? (
-        <motion.div key="mini" className={styles.shell} {...viewEnter}>
-          <MiniPlayer />
-        </motion.div>
-      ) : (
-        <motion.div key="full" className={styles.shell} {...viewEnter}>
+      <MiniPlayerSwitch onReturn={handleReturnFromMini}>
+        <motion.div className={styles.shell} {...viewEnter}>
           <AppHeader
             mainView={mainView}
             searchInput={searchInput}
@@ -487,7 +481,7 @@ function App() {
 
           <PlayerControls />
         </motion.div>
-      )}
+      </MiniPlayerSwitch>
 
       {viewingImage && (
         <ImageViewerModal
@@ -505,7 +499,7 @@ function App() {
       />
 
       {/* ミニプレイヤーは狭いので toast を出さない (ストアには残るので、消えずに残る toast は元に戻すと出る) */}
-      {!isMiniPlayer && <ToastContainer />}
+      <MainToasts />
 
       <ConfirmDialog
         open={pendingImport !== null}
