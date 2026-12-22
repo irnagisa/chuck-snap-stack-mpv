@@ -9,7 +9,7 @@
     "searchHint": "用空格分隔表示同时包含所有词，-词 表示不包含该词，\"…\" 可包含空格",
     "statsTitle": "统计面板",
     "exportTitle": "导出 / 导入",
-    "duplicatesTitle": "检测重复视频",
+    "duplicatesTitle": "整理重复文件",
     "duplicatesButton": "重复",
     "missingTitle": "检测缺失/损坏文件",
     "missingButton": "缺失",
@@ -578,31 +578,6 @@
     "resultFailed": "，{{count}} 个失败",
     "modeLabel": "重命名方式"
   },
-  "duplicates": {
-    "title": "检测重复视频",
-    "loading": "正在检查文件大小...",
-    "empty": "未找到重复视频",
-    "resolved": "所有重复已解决",
-    "found": "在 {{groups}} 个组中找到 {{count}} 个重复视频。选择要保留的视频并删除其他。",
-    "group": "组",
-    "countUnit": " 个",
-    "keep": "保留",
-    "removeOthersFromLibrary": "从媒体库移除其他",
-    "deleteOthers": "删除其他文件",
-    "processing": "处理中...",
-    "close": "关闭",
-    "modeExact": "完全匹配",
-    "modeSimilar": "相似检测",
-    "sensitivity": "灵敏度",
-    "sensHigh": "严格",
-    "sensNormal": "标准",
-    "sensLow": "宽松",
-    "computing": "正在计算指纹... {{done}}/{{total}}",
-    "similarFound": "在 {{groups}} 个组中找到 {{count}} 个相似视频",
-    "similarEmpty": "未找到相似视频",
-    "similarity": "相似度 {{pct}}%",
-    "redetect": "重新检测"
-  },
   "missingFiles": {
     "title": "检测缺失/损坏文件",
     "loading": "正在检查文件...",
@@ -616,7 +591,8 @@
     "badgeEmpty": "空文件",
     "redetect": "重新检测",
     "close": "关闭",
-    "removeSelected": "从媒体库移除选中的 {{count}} 个"
+    "removeSelected": "从媒体库移除选中的 {{count}} 个",
+    "processing": "处理中..."
   },
   "transcode": {
     "title": "转换以节省空间",
@@ -809,7 +785,9 @@
     "miniPlayerMedium": "中等尺寸（编辑评分、分类和标签）",
     "miniPlayerCompact": "紧凑尺寸",
     "exit": "退出",
-    "seek": "播放位置"
+    "seek": "播放位置",
+    "moveFile": "移动到其他文件夹",
+    "deleteFile": "删除"
   },
   "queue": {
     "title": "队列（{{count}} 个）",
@@ -1012,7 +990,16 @@
     "silentSummary": "{{count}} 个 · 移除后约可释放 {{size}}",
     "silentSelectedSummary": "已选 {{count}} 个 · 移除约 {{size}}",
     "dropSilent": "移除静音音轨",
-    "silentSampled": "快速检查"
+    "silentSampled": "快速检查",
+    "previewOpen": "预览 {{name}}",
+    "previewOpenHint": "预览实际文件",
+    "previewTitle": "重复文件预览",
+    "previewPrev": "上一个文件",
+    "previewNext": "下一个文件",
+    "previewSelect": "选中以移至废纸篓",
+    "previewUnsupported": "无法在应用内预览此格式。",
+    "previewPlay": "用 mpv 播放",
+    "previewPlayError": "无法播放：{{error}}"
   },
   "groups": {
     "section": "分组",

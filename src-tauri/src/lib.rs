@@ -232,7 +232,6 @@ pub fn run() {
             // phash
             commands::phash::db_get_videos_without_phash,
             commands::phash::db_compute_video_phash,
-            commands::phash::db_find_similar_videos,
             commands::phash::db_get_video_stored_phash,
             commands::phash::db_find_similar_to_video,
             // 無音の音声トラック

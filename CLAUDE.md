@@ -63,7 +63,7 @@ chuck-snap-stack/
 │   └── App.tsx
 ├── src-tauri/                  # Rust/Tauri バックエンド
 │   ├── src/
-│   │   ├── commands/           # Tauri コマンド (150 個)
+│   │   ├── commands/           # Tauri コマンド (149 個)
 │   │   │   ├── library/        # ライブラリのファイルそのもの (scan / thumbnails: 画像を作る / probe: 情報を読む / files: 削除・移動 / subtitles / migrate)
 │   │   │   ├── mpv.rs          # mpv プロセス管理・IPC
 │   │   │   ├── db_videos/      # 動画 1 件ずつの DB 操作。mod.rs は `Video` と読み方だけ。使う場面ごとに filter / list / home / edit / add_remove / relocate / inherit / file_sizes / watch_dirs / thumbnails
@@ -347,7 +347,7 @@ pub async fn command_name(
 .invoke_handler(tauri::generate_handler![
     commands::mpv::play,
     commands::library::scan_directory,
-    // ...他 148 個のコマンド
+    // ...他 147 個のコマンド
 ])
 ```
 
@@ -447,7 +447,7 @@ unlisten();
 - AV1 変換は SVT-AV1 (`libsvtav1`) を優先し、無い ffmpeg (evermeet.cx の Intel Mac 向けビルドなど) では libaom (`libaom-av1`) で代わりにする。使えるエンコーダーは `ffmpeg -encoders` で調べる
 - HEVC 変換 (`hevc_videotoolbox`) は Intel Mac で画質指定 `-q:v` が使えないためビットレート指定にしている。8 ビット入力は `-pix_fmt nv12` を明示しないと失敗する。libopus は `5.1(side)` 等の配置を受け付けないので `aformat` で並べ替える
 - サムネイルは WebP 形式で生成 (ffmpeg 使用、`webp_thumb::ffmpeg_to_webp` を通す)。WebP の書き出しには libwebp 入りの ffmpeg が要るが、Homebrew の `ffmpeg` など libwebp なしの配布もあるため、書けない ffmpeg では PNG で取り出して `webp` クレートで非可逆 WebP にする。`start_web_server` で組み込み HTTP サーバー (axum) を起動してフロントエンドへ配信する
-- pHash (知覚的ハッシュ) で重複メディアを検出。`db_compute_video_phash` (`media_phash` に保存) → `db_find_similar_videos` の流れ
+- 重複の検出は整理画面の「重複」だけ (`get_duplicate_groups`、中身の一致 + pHash)。ヘッダーの重複ボタンも `openDuplicates` で同じ画面を開く。サムネイルを押すと `DuplicatePreviewDialog` で実際のファイルを見られる。1 本に似た動画を探すのは詳細画面の `db_find_similar_to_video`。pHash は `db_compute_video_phash` で `media_phash` に保存
 - 計算し直せる解析結果のキャッシュを新しく持つときは、`videos` に列を足さず別テーブル (`media_probe` / `media_phash` のように video_id を主キー・ON DELETE CASCADE) にする
 - スキーマは `db/schema.rs` の `TABLES` / `INDEXES` が今の版のすべて。版は `PRAGMA user_version` (`SCHEMA_VERSION`) で持ち、変えるときは版を上げて `db/migrations.rs` の `migrate` に前の版からの書き換えを足す
 - 動画を消すときは `db_videos::delete_videos` (`db_videos/add_remove.rs`) (タグ付け・プレイリスト・キャッシュは CASCADE で消える。手で消さない)。複数の文を書くときは `conn.unchecked_transaction()` でトランザクションにする (`BEGIN` を手で書かない)
