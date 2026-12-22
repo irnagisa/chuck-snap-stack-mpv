@@ -1,15 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { useTranslation } from "react-i18next";
 import { useShallow } from 'zustand/shallow';
 import { usePlayerStore } from '../../store/usePlayerStore';
 import { useModalStore } from '../../store/useModalStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { invoke } from '@tauri-apps/api/core';
+import type { Video } from '../../types';
 import { formatTime } from '../../utils/time';
 import { Select, Button, Slider, Popover, cx } from '../ui';
 import { VolumeAdjust } from '../common/VolumeAdjust';
 import styles from './PlayerControls.module.css';
-import { Camera, ListVideo, Pause, Volume2, PictureInPicture2, Play, Repeat, Shuffle, SkipBack, SkipForward, Square, X } from "lucide-react";
+import { Camera, ListVideo, LoaderCircle, Pause, Volume2, PictureInPicture2, Play, Repeat, Shuffle, SkipBack, SkipForward, Square, X } from "lucide-react";
 
 const SPEED_OPTIONS = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
@@ -93,15 +94,42 @@ function PlayerSeekBar() {
   );
 }
 
-export function PlayerControls() {
+/** mpv の起動を待つ間の再生バー。再生中のバーと同じ高さにして、始まったときに動かないようにする */
+function StartingBar({ video }: { video: Video }) {
+  const { t } = useTranslation();
+  return (
+    <div className={cx(styles.bar, styles.playing)} aria-busy>
+      <div className={styles.seek}>
+        <span className={styles.time} data-align="end">{formatTime(0)}</span>
+        <div className={styles.track}>
+          <Slider min={0} max={100} value={[0]} disabled thumbLabel={t('player.seek')} />
+        </div>
+        <span className={styles.time}>--:--</span>
+      </div>
+      <div className={styles.controls}>
+        <span className={styles.title}>{video.title ?? video.path.split('/').pop()}</span>
+        <span className={styles.starting} role="status">
+          <LoaderCircle aria-hidden />
+          {t('player.starting')}
+        </span>
+        <Button variant="primary" size="icon" disabled aria-label={t('player.playTooltip')}>
+          <Play aria-hidden fill="currentColor" />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export const PlayerControls = memo(function PlayerControls() {
   const { t } = useTranslation();
   const {
-    currentVideo, queue, queueIndex, isPaused, isLooping, isShuffle, isMiniPlayer,
+    currentVideo, startingVideo, queue, queueIndex, isPaused, isLooping, isShuffle, isMiniPlayer,
     speed, abLoopA, abLoopB,
     quit, playNext, playPrev, pauseResume, toggleLoop, toggleShuffle, toggleMiniPlayer,
     setSpeed, setAbLoopA, clearAbLoop,
   } = usePlayerStore(useShallow((s) => ({
     currentVideo: s.currentVideo,
+    startingVideo: s.startingVideo,
     queue: s.queue,
     queueIndex: s.queueIndex,
     isPaused: s.isPaused,
@@ -149,6 +177,8 @@ export function PlayerControls() {
 
   // ミニプレイヤーモード中はフッターを非表示
   if (isMiniPlayer) return null;
+
+  if (!currentVideo && startingVideo) return <StartingBar video={startingVideo} />;
 
   if (!currentVideo) {
     return (
@@ -335,4 +365,4 @@ export function PlayerControls() {
       </div>
     </div>
   );
-}
+});

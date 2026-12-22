@@ -424,9 +424,11 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
 
   markSeen: (videoId: number) => {
     // 新着だけの絞り込み中でも一覧からは外さない (見ている最中に消えないように。次に読み直すと外れる)
-    set((state) => ({
-      videos: state.videos.map((v) => (v.id === videoId && v.status === 'inbox' ? { ...v, status: 'active' } : v)),
-    }));
+    set((state) => {
+      // 新着でなければ videos の参照を変えない (詳細を開くたびに一覧を描き直さないように)
+      if (!state.videos.some((v) => v.id === videoId && v.status === 'inbox')) return state;
+      return { videos: state.videos.map((v) => (v.id === videoId ? { ...v, status: 'active' } : v)) };
+    });
   },
 
   setWatchDirFilter: async (dir: string | null) => {
@@ -609,9 +611,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
 
   updateProgress: async (videoId: number, progress: number) => {
     await invoke('db_update_progress', { videoId, progress });
-    set((state) => ({
-      videos: state.videos.map((v) => v.id === videoId ? { ...v, progress } : v),
-    }));
+    get().patchVideo(videoId, { progress });
   },
 
   updateVideo: async (videoId: number, updates: Partial<Pick<Video, 'title' | 'rating' | 'path' | 'media_type' | 'source_url' | 'created_at'>>) => {
@@ -810,12 +810,11 @@ export const useLibraryStore = create<LibraryState & LibraryActions>((set, get) 
 
   incrementWatchCount: async (videoId: number) => {
     await invoke('db_increment_watch_count', { videoId });
-    set((state) => ({
-      videos: state.videos.map((v) =>
-        v.id === videoId
-          ? { ...v, watch_count: (v.watch_count ?? 0) + 1, status: v.status === 'inbox' ? 'active' : v.status }
-          : v
-      ),
-    }));
+    const video = get().videos.find((v) => v.id === videoId);
+    if (!video) return; // 表示中のページに無ければ一覧は描き直さない
+    get().patchVideo(videoId, {
+      watch_count: (video.watch_count ?? 0) + 1,
+      status: video.status === 'inbox' ? 'active' : video.status,
+    });
   },
 }));

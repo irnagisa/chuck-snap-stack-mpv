@@ -1,4 +1,4 @@
-import { useDeferredValue, useMemo, useState } from "react";
+import { memo, useDeferredValue, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/shallow";
 import { LayoutGrid, Search } from "lucide-react";
@@ -50,7 +50,7 @@ function useSectionOpen() {
  * プレイリスト・カテゴリ・フォルダ・タグを折りたためるセクションとして 1 本のスクロールに並べる。
  * カテゴリ・フォルダ・タグの絞り込みは同時に効くので、すべて見える場所に選択状態を出す。
  */
-export function LibrarySidebar() {
+export const LibrarySidebar = memo(function LibrarySidebar() {
   const { t } = useTranslation();
   const [search, setSearch] = useState("");
   // 絞り込みと一覧の描画は入力より後回しにして、タグ・カテゴリが多くても打鍵が詰まらないようにする
@@ -139,4 +139,4 @@ export function LibrarySidebar() {
       </nav>
     </div>
   );
-}
+});

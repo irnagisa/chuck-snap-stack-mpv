@@ -592,7 +592,10 @@
     "redetect": "Re-detect",
     "close": "Close",
     "removeSelected": "Remove {{count}} selected from library",
-    "processing": "Processing..."
+    "processing": "Processing...",
+    "confirmTitle": "Remove {{count}} selected from library?",
+    "confirmDescription": "Tags, ratings and playback positions are also deleted, and this cannot be undone. The files themselves are not deleted. If an external drive is just disconnected, reconnect it instead of removing them.",
+    "confirmRemove": "Remove"
   },
   "transcode": {
     "title": "Convert to save space",
@@ -759,6 +762,7 @@
     "counter": "{{current}} / {{total}}"
   },
   "player": {
+    "starting": "Starting…",
     "noVideo": "No video playing",
     "prevVideo": "Previous (P)",
     "playTooltip": "Play (Space)",

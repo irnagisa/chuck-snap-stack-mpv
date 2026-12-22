@@ -45,6 +45,8 @@ export function useKeyboardShortcuts({ onEscape }: Options = {}) {
       const key = e.key;
 
       if (key === b.escape) {
+        // 最前面のダイアログやメニューが自分を閉じるのに使った Esc で、後ろの画面まで閉じない
+        if (e.defaultPrevented) return;
         onEscapeRef.current?.();
         return;
       }

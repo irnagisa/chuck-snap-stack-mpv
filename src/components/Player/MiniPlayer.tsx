@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useRef, useState } from 'react';
 import { useTranslation } from "react-i18next";
 import { useShallow } from 'zustand/shallow';
 import { invoke } from '@tauri-apps/api/core';
@@ -53,6 +53,9 @@ export function MiniPlayer() {
   const { updateVideo } = useLibraryStore(useShallow((s) => ({
     updateVideo: s.updateVideo,
   })));
+
+  // 編集欄は作り直しが重いので、動画名とボタンの反応より後回しにする
+  const organizerVideo = useDeferredValue(currentVideo);
 
   const isDraggingSeek = useRef(false);
   const [localSeek, setLocalSeek] = useState(0);
@@ -242,9 +245,9 @@ export function MiniPlayer() {
 
       {/* 評価・カテゴリ・タグ */}
       <div className={styles.info}>
-        {isMedium && currentVideo ? (
+        {isMedium && currentVideo && organizerVideo ? (
           // 中サイズ: 評価・カテゴリ・タグを編集できる
-          <VideoOrganizerPanel key={currentVideo.id} video={currentVideo} dense />
+          <VideoOrganizerPanel key={organizerVideo.id} video={organizerVideo} dense />
         ) : (
           <>
             {/* 評価 (星はボタンの見た目ではないクリック要素) */}
