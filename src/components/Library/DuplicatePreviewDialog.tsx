@@ -95,7 +95,11 @@ export function DuplicatePreviewDialog({ group, initialId, selected, onToggle, d
       if (el instanceof HTMLVideoElement) {
         // 映像を読めない形式 (音声だけ再生できる) は、再生できないものとして扱う
         if (el.videoWidth === 0) setFailed(true);
-        else setResolution(`${el.videoWidth}×${el.videoHeight}`);
+        else {
+          // 枠に収める大きさを映像の縦横比から決める (StorageModal.module.css の .previewStage video)
+          el.style.setProperty("--aspect", `${el.videoWidth} / ${el.videoHeight}`);
+          setResolution(`${el.videoWidth}×${el.videoHeight}`);
+        }
       }
     },
     onPlay: (e: React.SyntheticEvent<HTMLMediaElement>) => {
