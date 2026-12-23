@@ -42,7 +42,7 @@ describe('slow mpv startup', () => {
     log('update_settings', JSON.stringify(set))
 
     const t0 = Date.now()
-    const r = await invoke('play', { path: file })
+    const r = await invoke('play', { path: file, looping: false })
     log(`play returned after ${Date.now() - t0}ms: ${JSON.stringify(r)}`)
     await browser.pause(2000)
     const a = await invoke('get_playback_time')
