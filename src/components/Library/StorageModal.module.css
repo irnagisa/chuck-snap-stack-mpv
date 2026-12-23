@@ -414,11 +414,21 @@
     background: black;
     color: white;
     color-scheme: dark;
+    container-type: size;
 
-    & video,
     & img {
       width: 100%;
       height: 100%;
+      object-fit: contain;
+    }
+    /* 要素そのものを映像の縦横比にして枠に収める (--aspect は読み込んだときに付ける)。
+       object-fit で左右に余白を作ると、WebKit は映像の部分の幅でコントロールを組むので、
+       縦長の動画では狭くて再生バーが出なくなる */
+    & video {
+      --aspect: 16 / 9;
+      width: min(100cqw, 100cqh * (var(--aspect)));
+      height: auto;
+      aspect-ratio: var(--aspect);
       object-fit: contain;
     }
     & audio {
